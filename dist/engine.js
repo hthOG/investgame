@@ -1,3 +1,4 @@
+import { PATTERN_KEYS, createTechnicalState, nextTechnicalCandle, validTechnicalState } from './technical.js';
 export const INITIAL_CASH = 1_000_000;
 export const TOTAL_DAYS = 60;
 export const STOCKS = [
@@ -35,18 +36,24 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 function random(state) { let t = state.rng += 0x6D2B79F5; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); state.rng >>>= 0; return ((t ^ t >>> 14) >>> 0) / 4294967296; }
 export function createGame(seed = Date.now() >>> 0) {
   const s = { version: 1, seed, rng: seed, day: 0, cash: INITIAL_CASH, savings: 0, deposits: [], holdings: {}, market: {}, journal: [], clues: [], watchlist: ['2801', '2802', '0050'], equity: [INITIAL_CASH], peak: INITIAL_CASH, maxDrawdown: 0, realized: 0, interest: 0, fees: 0, trades: 0, nextId: 1, finished: false };
-  STOCKS.forEach(stock => {
-    let p = stock.price * .92;
-    const history = [];
-    for (let day = -29; day <= 0; day++) { const open = p; p *= 1 + (random(s) - .45) * .027 * stock.risk; history.push(candle(s, day, open, p)); }
-    const factor = stock.price / history.at(-1).close;
-    history.forEach(c => ['open', 'close', 'high', 'low'].forEach(k => c[k] = round(c[k] * factor)));
-    history.at(-1).close = stock.price;
-    s.market[stock.id] = { price: stock.price, history, start: stock.price };
+  STOCKS.forEach((stock, index) => {
+    const rng = () => random(s);
+    const kind = PATTERN_KEYS[(index + (seed >>> 0) % PATTERN_KEYS.length) % PATTERN_KEYS.length];
+    const m = { price: stock.price, history: [], start: stock.price, technical: createTechnicalState(rng, stock, stock.price, kind, true) };
+    for (let day = -29; day <= 0; day++) m.history.push(nextTechnicalCandle(rng, m, stock, { day }));
+    const factor = stock.price / m.price;
+    m.history.forEach(c => ['open', 'close', 'high', 'low'].forEach(k => c[k] = round(c[k] * factor)));
+    m.history.at(-1).close = stock.price; m.price = stock.price;
+    m.technical.origin += Math.log(factor);
+    s.market[stock.id] = m;
   });
   return s;
 }
-function candle(s, day, open, close) { return { day, open: round(open), close: round(close), high: round(Math.max(open, close) * (1 + random(s) * .012)), low: round(Math.min(open, close) * (1 - random(s) * .012)), volume: Math.floor(2000 + random(s) * 15000) }; }
+export function upgradeGame(s) {
+  // Preserve existing cash, holdings, history and completed days when upgrading old saves.
+  STOCKS.forEach(st => { if (!s.market[st.id].technical) s.market[st.id].technical = createTechnicalState(() => random(s), st, s.market[st.id].price); });
+  return s;
+}
 export function totalAssets(s) { return round(s.cash + s.savings + s.deposits.reduce((a, d) => a + d.amount, 0) + STOCKS.reduce((a, st) => a + (s.holdings[st.id]?.qty || 0) * s.market[st.id].price, 0)); }
 export function stockValue(s) { return round(STOCKS.reduce((a, st) => a + (s.holdings[st.id]?.qty || 0) * s.market[st.id].price, 0)); }
 export function benchmark(s) { return (s.market['0050'].price / s.market['0050'].start - 1) * 100; }
@@ -106,8 +113,9 @@ export function clueOutcome(s, key) { const c = CLUES[key]; if (s.day < c.target
 export function advanceDay(s) {
   if (s.finished) throw new Error('本次挑戰已經結算。');
   s.day++;
-  const sentiment = (random(s) - .47) * .012;
-  STOCKS.forEach(st => { const m = s.market[st.id], open = m.price, event = EVENTS.find(e => e.day === s.day && e.id === st.id); const delta = clamp(sentiment + (random(s) - .5) * .034 * st.risk + (event?.change || 0), -.20, .20); m.price = round(Math.max(2, open * (1 + delta))); m.history.push(candle(s, s.day, open, m.price)); });
+  const sentiment = (random(s) - .5) * .0018;
+  const sectors = Object.fromEntries([...new Set(STOCKS.map(st => st.sector))].map(sector => [sector, (random(s) - .5) * .0012]));
+  STOCKS.forEach(st => { const m = s.market[st.id], event = EVENTS.find(e => e.day === s.day && e.id === st.id); m.history.push(nextTechnicalCandle(() => random(s), m, st, { day: s.day, event: event?.change || 0, sentiment: sentiment + sectors[st.sector] })); });
   if (s.day % 20 === 0) { const interest = round(s.savings * .001); s.savings = round(s.savings + interest); s.interest = round(s.interest + interest); if (interest) log(s, 'interest', '活存月底付息', interest); }
   s.deposits = s.deposits.filter(d => { if (d.maturity > s.day) return true; const interest = round(d.amount * d.rate); s.cash = round(s.cash + d.amount + interest); s.interest = round(s.interest + interest); log(s, 'interest', '定存到期入帳', d.amount + interest, `本金 $${d.amount.toLocaleString('en-US')} · 利息 $${interest.toLocaleString('en-US')}`); return false; });
   EVENTS.filter(e => e.day === s.day).forEach(e => log(s, 'news', e.title, 0));
@@ -135,5 +143,5 @@ export function validateSave(value) {
   if (value.equity.length !== value.day + 1 || value.equity.some(n => !Number.isFinite(n) || n < 0)) return false;
   if (value.deposits.some(d => !Number.isFinite(d.amount) || d.amount <= 0 || ![20, 40].includes(d.term) || d.maturity <= value.day || d.maturity > 60 || ![.004, .01].includes(d.rate))) return false;
   if (!Object.entries(value.holdings).every(([id, h]) => STOCKS.some(st => st.id === id) && Number.isSafeInteger(h.qty) && h.qty > 0 && Number.isFinite(h.cost) && h.cost > 0)) return false;
-  return STOCKS.every(st => { const m = value.market?.[st.id]; return Number.isFinite(m?.price) && m.price > 0 && m.start === st.price && Array.isArray(m.history) && m.history.length === 30 + value.day && m.history.every(c => ['open', 'close', 'high', 'low', 'volume'].every(k => Number.isFinite(c[k]) && c[k] > 0)); });
+  return STOCKS.every(st => { const m = value.market?.[st.id]; return Number.isFinite(m?.price) && m.price > 0 && m.start === st.price && (!m.technical || validTechnicalState(m.technical)) && Array.isArray(m.history) && m.history.length === 30 + value.day && m.history.every(c => ['open', 'close', 'high', 'low', 'volume'].every(k => Number.isFinite(c[k]) && c[k] > 0)); });
 }

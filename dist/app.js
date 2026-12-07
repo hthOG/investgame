@@ -1,4 +1,6 @@
-import { STOCKS, CLUES, INITIAL_CASH, TOTAL_DAYS, createGame, totalAssets, stockValue, benchmark, changePercent, quote, maxBuy, trade, bank, cancelDeposit, unlock, clueOutcome, advanceDay, news, validateSave } from './engine.js';
+import { STOCKS, CLUES, INITIAL_CASH, TOTAL_DAYS, createGame, upgradeGame, totalAssets, stockValue, benchmark, changePercent, quote, maxBuy, trade, bank, cancelDeposit, unlock, clueOutcome, advanceDay, news, validateSave } from './engine.js';
+import { movingAverage } from './technical.js';
+import { DAY_DURATION_MS, createTradingClock } from './clock.js';
 
 const $ = s => document.querySelector(s);
 const money = (n, digits = 0) => Number(n).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -35,7 +37,9 @@ const STORAGE_KEY = 'future-exchange-save-v1';
 let state, storageAvailable = true, restored = false, invalidSave = false;
 try { const raw = localStorage.getItem(STORAGE_KEY); if (raw) { const data = JSON.parse(raw); if (validateSave(data)) { state = data; restored = true; } else invalidSave = true; } } catch { storageAvailable = false; }
 state ||= createGame();
-let view = 'market', selected = '2801', side = 'buy', orderQty = 1000, range = 30, chartType = 'candle', watchOnly = false, sector = 'all', query = '', autoTimer = null, toastTimer, pendingOrder, logoClicks = [], clockClicks = [], konami = [], journalFilter = 'all';
+upgradeGame(state);
+let view = 'market', selected = '2801', side = 'buy', orderQty = 1000, range = 30, chartType = 'candle', watchOnly = false, sector = 'all', query = '', toastTimer, pendingOrder, logoClicks = [], clockClicks = [], konami = [], journalFilter = 'all';
+const tradingClock = createTradingClock({ onDay: nextDay, onTick: updateClockUI });
 const viewMeta = {
   market: ['市場總覽', '', '', 'grid'],
   portfolio: ['投資組合', '', '', 'wallet'],
@@ -65,27 +69,36 @@ function render() {
   $('#next-button').disabled = state.finished;
   $('#next-button').innerHTML = state.finished ? `挑戰已完成 ${icon('check')}` : `下一交易日 ${icon('calendar')}`;
   $('#auto-button').disabled = state.finished;
-  $('#auto-button').innerHTML = `${icon(autoTimer ? 'pause' : 'play')}${autoTimer ? '暫停時間' : '自動推進'}`;
+  updateClockUI();
   $('#ticker').innerHTML = STOCKS.slice(0, 6).map(st => `<button class="ticker-item" data-select="${st.id}"><b>${st.name}</b><span>${money(state.market[st.id].price, 2)}</span><em class="${signClass(changePercent(state, st.id))}">${percent(changePercent(state, st.id))}</em></button>`).join('<i class="ticker-separator" aria-hidden="true"></i>');
   renderStats(); updateSaveStatus();
   $('#content').innerHTML = ({ market: renderMarket, portfolio: renderPortfolio, bank: renderBank, news: renderNews, intel: renderIntel, journal: renderJournal })[view]();
   if (view === 'market') { renderTable(); updateQuote(); }
 }
 function chartSvg() {
-  const history = state.market[selected].history.slice(-range), w = window.matchMedia('(max-width: 600px)').matches ? 340 : 700, h = 232, left = 9, right = 56, top = 20, bottom = 38, plotW = w - left - right, plotH = h - top - bottom;
-  const low = Math.min(...history.map(c => c.low)) * .989, high = Math.max(...history.map(c => c.high)) * 1.011, scale = high - low || 1;
+  const full = state.market[selected].history, history = full.slice(-range), offset = full.length - history.length;
+  const averages = [[5, '#8eb6ff'], [10, '#e9be73'], [20, '#c3a1f4']].map(([period, color]) => ({ period, color, values: movingAverage(full, period).slice(offset) }));
+  const w = window.matchMedia('(max-width: 600px)').matches ? 340 : 700, h = 280, left = 9, right = 56, top = 20, bottom = 86, plotW = w - left - right, plotH = h - top - bottom;
+  const maValues = averages.flatMap(a => a.values).filter(v => v !== null);
+  const low = Math.min(...history.map(c => c.low), ...maValues) * .989, high = Math.max(...history.map(c => c.high), ...maValues) * 1.011, scale = high - low || 1;
   const x = i => left + (i + .5) / history.length * plotW, y = p => top + (high - p) / scale * plotH;
   let svg = `<svg class="price-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="${STOCKS.find(st => st.id === selected).name}，最近 ${history.length} 日${chartType === 'candle' ? 'K 線' : '價格走勢'}。目前價格 ${state.market[selected].price.toFixed(2)} 元。">`;
   for (let i = 0; i < 5; i++) { const posY = top + i / 4 * plotH, p = high - i / 4 * scale; svg += `<path d="M${left} ${posY}H${w - right}" stroke="#303947" stroke-dasharray="3 5"/><text x="${w - right + 12}" y="${posY + 4}" fill="#8b97ac" font-size="10" font-family="monospace">${p.toFixed(2)}</text>`; }
   if (chartType === 'candle') { const cw = Math.min(9, plotW / history.length * .55); history.forEach((c, i) => { const up = c.close >= c.open, color = up ? '#f18b86' : '#78c8a7'; svg += `<g><title>${c.day <= 0 ? '歷史行情' : `第 ${c.day} 日`}｜開 ${c.open} 高 ${c.high} 低 ${c.low} 收 ${c.close}</title><path d="M${x(i)} ${y(c.high)}V${y(c.low)}" stroke="${color}" stroke-width="1"/><rect x="${x(i) - cw / 2}" y="${Math.min(y(c.open), y(c.close))}" width="${cw}" height="${Math.max(1, Math.abs(y(c.open) - y(c.close)))}" fill="${color}" rx=".6"/></g>`; }); }
   else { const points = history.map((c, i) => `${x(i)},${y(c.close)}`); svg += `<defs><linearGradient id="priceFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#80adff" stop-opacity=".15"/><stop offset="1" stop-color="#80adff" stop-opacity="0"/></linearGradient></defs><path d="M${x(0)} ${top + plotH}L${points.join(' L')}L${x(history.length - 1)} ${top + plotH}Z" fill="url(#priceFill)"/><polyline points="${points.join(' ')}" stroke="#80adff" stroke-width="2" fill="none" stroke-linejoin="round"/>`; }
-  const maxVol = Math.max(...history.map(c => c.volume)); history.forEach((c, i) => { const vh = c.volume / maxVol * 18; svg += `<rect x="${x(i) - 2}" y="${h - 23 - vh}" width="4" height="${vh}" fill="${c.close >= c.open ? '#6b4642' : '#3e6253'}"/>`; });
+  averages.forEach(a => { const points = a.values.map((v, i) => v === null ? null : `${x(i)},${y(v)}`).filter(Boolean); if (points.length) svg += `<polyline data-ma="${a.period}" points="${points.join(' ')}" fill="none" stroke="${a.color}" stroke-width="1.25" stroke-linejoin="round"/>`; });
+  svg += `<path d="M${left} ${h - 72}H${w - right}" stroke="#303947"/><text x="${left}" y="${h - 59}" fill="#8b97ac" font-size="9">成交量</text>`;
+  const maxVol = Math.max(...history.map(c => c.volume)); history.forEach((c, i) => { const vh = c.volume / maxVol * 35; svg += `<rect x="${x(i) - 2}" y="${h - 25 - vh}" width="4" height="${vh}" fill="${c.close >= c.open ? '#aa6863' : '#548c74'}"><title>第 ${c.day} 日成交量 ${money(c.volume)} 股</title></rect>`; });
   [0, .25, .5, .75, 1].forEach(t => { const c = history[Math.round(t * (history.length - 1))]; svg += `<text x="${x(Math.round(t * (history.length - 1)))}" y="${h - 3}" text-anchor="middle" fill="#8b97ac" font-size="9">${c.day <= 0 ? `歷史 ${Math.abs(c.day) + 1}` : `第 ${c.day} 日`}</text>`; });
   return svg + '</svg>';
 }
+function chartLegend() {
+  const history = state.market[selected].history;
+  return `<div class="indicator-legend" aria-label="技術指標">${[[5, '#8eb6ff'], [10, '#e9be73'], [20, '#c3a1f4']].map(([period, color]) => `<span style="color:${color}">MA${period} <b>${money(movingAverage(history, period).at(-1), 2)}</b></span>`).join('')}<span class="volume-label">量 ${money(history.at(-1).volume)} 股</span></div>`;
+}
 function renderMarket() {
   const st = STOCKS.find(st => st.id === selected), m = state.market[selected], c = m.history.at(-1), change = changePercent(state, selected);
-  return `<div class="market-layout"><div class="market-main"><section class="panel chart-panel"><div class="panel-header"><div class="stock-identity">${stockSymbol(st)}<div><h2>${st.name}</h2><p>${st.id} · ${st.sector} · 模擬市場</p></div></div><button class="star ${state.watchlist.includes(st.id) ? 'on' : ''}" data-watch="${st.id}" aria-label="${state.watchlist.includes(st.id) ? '移出' : '加入'}關注清單">${icon('star')}</button></div><div class="chart-top"><div><div class="stock-price-row"><span class="stock-price">${money(m.price, 2)}</span><span class="change-pill ${change >= 0 ? 'positive-bg' : 'negative-bg'}">${percent(change)}</span></div><small>收盤價 · TWD</small></div><div class="chart-tools"><div class="segmented" aria-label="圖表期間">${[[7, '1 週'], [30, '1 月'], [90, '全部']].map(([r, label]) => `<button data-range="${r}" class="${range === r ? 'active' : ''}" aria-pressed="${range === r}">${label}</button>`).join('')}</div><div class="segmented" aria-label="圖表類型"><button data-chart="candle" class="${chartType === 'candle' ? 'active' : ''}" aria-pressed="${chartType === 'candle'}">K 線</button><button data-chart="line" class="${chartType === 'line' ? 'active' : ''}" aria-pressed="${chartType === 'line'}">走勢</button></div></div></div><div class="chart-wrap">${chartSvg()}</div><div class="chart-caption"><span>開盤 <b>${money(c.open, 2)}</b>　最高 <b>${money(c.high, 2)}</b>　最低 <b>${money(c.low, 2)}</b></span><span class="chart-legend"><i></i> ${chartType === 'candle' ? '紅漲 · 綠跌' : '每日收盤價'}</span></div></section><section class="panel"><div class="panel-header"><h2>行情列表 <small>${STOCKS.length} 檔標的</small></h2><span class="pill-note">虛擬交易</span></div><div class="table-toolbar"><div class="segmented"><button data-filter="all" class="${!watchOnly ? 'active' : ''}">全部標的</button><button data-filter="watch" class="watchlist-toggle ${watchOnly ? 'active' : ''}">${icon('star')} 我的關注</button></div><select id="sector-filter" aria-label="產業篩選"><option value="all">所有產業</option>${[...new Set(STOCKS.map(st => st.sector))].map(s => `<option value="${s}" ${sector === s ? 'selected' : ''}>${s}</option>`).join('')}</select><div class="search-box">${icon('search')}<input id="stock-search" type="search" placeholder="搜尋名稱 / 代號" aria-label="搜尋股票" value="${esc(query)}"></div></div><div id="stock-table" class="table-container"></div></section></div><aside class="market-side">${renderTrade()}<section class="panel news-panel"><div class="panel-header"><h2>${icon('news')}市場快訊</h2><button class="text-button" data-view="news">全部新聞</button></div><div class="news-list">${news(state).slice(0, 3).map(newsItem).join('')}</div></section></aside></div>`;
+  return `<div class="market-layout"><div class="market-main"><section class="panel chart-panel"><div class="panel-header"><div class="stock-identity">${stockSymbol(st)}<div><h2>${st.name}</h2><p>${st.id} · ${st.sector} · 模擬市場</p></div></div><button class="star ${state.watchlist.includes(st.id) ? 'on' : ''}" data-watch="${st.id}" aria-label="${state.watchlist.includes(st.id) ? '移出' : '加入'}關注清單">${icon('star')}</button></div><div class="chart-top"><div><div class="stock-price-row"><span class="stock-price">${money(m.price, 2)}</span><span class="change-pill ${change >= 0 ? 'positive-bg' : 'negative-bg'}">${percent(change)}</span></div><small>收盤價 · TWD</small></div><div class="chart-tools"><div class="segmented" aria-label="圖表期間">${[[7, '1 週'], [30, '1 月'], [90, '全部']].map(([r, label]) => `<button data-range="${r}" class="${range === r ? 'active' : ''}" aria-pressed="${range === r}">${label}</button>`).join('')}</div><div class="segmented" aria-label="圖表類型"><button data-chart="candle" class="${chartType === 'candle' ? 'active' : ''}" aria-pressed="${chartType === 'candle'}">K 線</button><button data-chart="line" class="${chartType === 'line' ? 'active' : ''}" aria-pressed="${chartType === 'line'}">走勢</button></div></div></div>${chartLegend()}<div class="chart-wrap">${chartSvg()}</div><div class="chart-caption"><span>開盤 <b>${money(c.open, 2)}</b>　最高 <b>${money(c.high, 2)}</b>　最低 <b>${money(c.low, 2)}</b></span><span class="chart-legend"><i></i> ${chartType === 'candle' ? '紅漲 · 綠跌' : '每日收盤價'}</span></div></section><section class="panel"><div class="panel-header"><h2>行情列表 <small>${STOCKS.length} 檔標的</small></h2><span class="pill-note">虛擬交易</span></div><div class="table-toolbar"><div class="segmented"><button data-filter="all" class="${!watchOnly ? 'active' : ''}">全部標的</button><button data-filter="watch" class="watchlist-toggle ${watchOnly ? 'active' : ''}">${icon('star')} 我的關注</button></div><select id="sector-filter" aria-label="產業篩選"><option value="all">所有產業</option>${[...new Set(STOCKS.map(st => st.sector))].map(s => `<option value="${s}" ${sector === s ? 'selected' : ''}>${s}</option>`).join('')}</select><div class="search-box">${icon('search')}<input id="stock-search" type="search" placeholder="搜尋名稱 / 代號" aria-label="搜尋股票" value="${esc(query)}"></div></div><div id="stock-table" class="table-container"></div></section></div><aside class="market-side">${renderTrade()}<section class="panel news-panel"><div class="panel-header"><h2>${icon('news')}市場快訊</h2><button class="text-button" data-view="news">全部新聞</button></div><div class="news-list">${news(state).slice(0, 3).map(newsItem).join('')}</div></section></aside></div>`;
 }
 function renderTable() {
   const matches = STOCKS.filter(st => (!watchOnly || state.watchlist.includes(st.id)) && (sector === 'all' || st.sector === sector) && `${st.name}${st.id}`.includes(query.trim()));
@@ -134,17 +147,23 @@ function renderJournal() {
   const items = state.journal.filter(j => journalFilter === 'all' || (journalFilter === 'trade' ? ['buy', 'sell'].includes(j.type) : journalFilter === 'bank' ? ['bank', 'interest'].includes(j.type) : ['intel', 'news'].includes(j.type)));
   return `<div class="wide-layout"><section class="panel"><div class="panel-header"><h2>決策時間線</h2><button class="text-button" data-action="export">${icon('download')} 匯出紀錄</button></div><div class="table-toolbar"><div class="segmented">${[['all', '全部'], ['trade', '交易'], ['bank', '銀行'], ['intel', '消息']].map(([key, label]) => `<button data-journal-filter="${key}" class="${journalFilter === key ? 'active' : ''}">${label}</button>`).join('')}</div></div><div class="journal-list">${items.length ? items.map(j => `<article class="journal-item"><span class="journal-icon">${icon(j.type === 'intel' ? 'spy' : j.type === 'news' ? 'news' : ['bank', 'interest'].includes(j.type) ? 'bank' : 'coins')}</span><div class="journal-info"><h3>${esc(j.title)}</h3><p>${esc(j.detail || (j.type === 'news' ? '事件已公開，可至市場新聞閱讀完整內容。' : '資金異動已記錄'))}</p></div><div class="journal-amount ${signClass(j.amount)}">${j.amount ? `${j.amount > 0 ? '+' : '−'}$${money(Math.abs(j.amount), 2)}` : '—'}<small>第 ${j.day} 日</small></div></article>`).join('') : `<div class="empty-state">${icon('journal')}<strong>尚無紀錄</strong>成交、存提與情報事件會依時間列出。</div>`}</div></section><div class="stack"><section class="panel"><div class="panel-header"><h2>本局摘要</h2></div><div class="panel-body">${metric('挑戰進度', `${state.day} / 60 日`)}${metric('累計交易', `${state.trades} 筆`)}${metric('已發現情報', `${state.clues.length} / 5`)}${metric('情報方向應驗', `${state.clues.filter(c => clueOutcome(state, c.key) === 'confirmed').length} 則`)}${metric('交易費用與稅', `$${money(state.fees)}`)}<p class="muted-copy">進度只儲存在目前瀏覽器。清除網站資料會移除存檔；匯出紀錄可以保留本局決策。</p></div></section><section class="panel"><div class="panel-header"><h2>投資人的小提醒</h2></div><div class="panel-body"><p class="section-copy">回顧時，除了「賺了多少」，也可以問自己：</p><p class="muted-copy">我為什麼買進？<br>我願意承受多少損失？<br>我有沒有把傳言當成事實？<br>下一次，我想做出什麼改變？</p></div></section></div></div>`;
 }
-function pause() { if (autoTimer) clearInterval(autoTimer); autoTimer = null; }
+function updateClockUI() {
+  const seconds = Math.ceil(tradingClock.remainingMs / 1000);
+  $('#auto-button').innerHTML = `${icon(tradingClock.running ? 'pause' : 'play')}${tradingClock.running ? '暫停時間' : tradingClock.remainingMs < DAY_DURATION_MS ? '繼續計時' : '自動推進'}`;
+  const status = $('#day-countdown');
+  if (status) { status.textContent = state.finished ? '已結算' : tradingClock.running ? `下一日 ${seconds} 秒` : tradingClock.remainingMs < DAY_DURATION_MS ? `已暫停 · ${seconds} 秒` : '每交易日 45 秒'; status.classList.toggle('running', tradingClock.running); }
+}
+function pause() { tradingClock.pause(); }
 function nextDay() {
-  try { const result = advanceDay(state); save(); if (result.monthEnd) pause(); render(); if (result.finished) showResult(); else if (result.monthEnd) showMonth(); }
+  try { const result = advanceDay(state); tradingClock.reset(); save(); if (result.monthEnd) pause(); render(); if (result.finished) showResult(); else if (result.monthEnd) showMonth(); }
   catch (e) { pause(); notify(e.message, true); render(); }
 }
 function openModal(title, content, actions = '') {
-  pause(); if (view === 'market') $('#auto-button').innerHTML = `${icon('play')}自動推進`;
+  pause();
   $('#modal-body').innerHTML = `<div class="modal-top"><div><h2 id="modal-title">${title}</h2></div><button class="modal-close" data-action="close" aria-label="關閉視窗">${icon('close')}</button></div>${content}${actions ? `<div class="modal-actions">${actions}</div>` : ''}`;
   if (!$('#modal').open) $('#modal').showModal();
 }
-function showGuide() { openModal('遊戲規則與費率', `<div class="modal-copy"><p>你有 <strong>$1,000,000</strong> 模擬資金、<strong>60 個交易日</strong>（每 20 日為一個月）。目標是累積資產，也學會辨別消息與承擔風險。</p><ol><li><strong>觀察市場：</strong>點選股票看 K 線與價格。紅色代表上漲，綠色代表下跌。</li><li><strong>配置資金：</strong>現股以「股」為單位交易，不可放空或借款。也可存入銀行。</li><li><strong>探索情報：</strong>原始碼、標誌、鐘面與鍵盤暗號，都可能藏著消息。消息有真假，也有時效。</li><li><strong>推進時間：</strong>手動前進一日，或自動每 2.5 秒推進。月底自動暫停，讓你回顧配置。</li><li><strong>完成挑戰：</strong>第 60 日按現金、持股市值與存款總和結算，不強制賣出。可查看報酬、費用與最大回落。</li></ol><h3>費率與存款</h3><p>交易手續費 0.1425%，最低 $20。賣出另收股票 0.3%、ETF 0.1% 證交稅。活存每月底付 0.1%；20 日定存期滿 0.4%，40 日定存期滿 1.0%；提前解約僅退本金。以上均為遊戲設定。</p><h3>儲存與操作</h3><p>每次操作自動儲存於此瀏覽器。手機可在情報室使用暗號按鍵。所有行情與公司皆為虛構，本遊戲不提供真實投資建議。</p></div>`, '<button class="button primary" data-action="close">關閉</button>'); }
+function showGuide() { openModal('遊戲規則與費率', `<div class="modal-copy"><p>你有 <strong>$1,000,000</strong> 模擬資金、<strong>60 個交易日</strong>（每 20 日為一個月）。目標是累積資產，也學會辨別消息與承擔風險。</p><ol><li><strong>觀察市場：</strong>點選股票查看 K 線、5／10／20 日均線與成交量。紅漲綠跌。非新聞行情可能呈現趨勢、回檔、雙底／雙頂、頭肩及整理突破，也可能出現假突破；型態不保證後續方向。</li><li><strong>配置資金：</strong>現股以「股」為單位交易，不可放空或借款。也可存入銀行。</li><li><strong>探索情報：</strong>原始碼、標誌、鐘面與鍵盤暗號，都可能藏著消息。消息有真假，也有時效。</li><li><strong>推進時間：</strong>自動推進固定每交易日 45 秒，無速度切換；可隨時暫停或手動前進一日。下單輸入、確認視窗、月底及切至背景時自動暫停，恢復後接續剩餘秒數。</li><li><strong>完成挑戰：</strong>第 60 日按現金、持股市值與存款總和結算，不強制賣出。可查看報酬、費用與最大回落。</li></ol><h3>費率與存款</h3><p>交易手續費 0.1425%，最低 $20。賣出另收股票 0.3%、ETF 0.1% 證交稅。活存每月底付 0.1%；20 日定存期滿 0.4%，40 日定存期滿 1.0%；提前解約僅退本金。以上均為遊戲設定。</p><h3>儲存與操作</h3><p>每次操作自動儲存於此瀏覽器。手機可在情報室使用暗號按鍵。所有行情與公司皆為虛構，本遊戲不提供真實投資建議。</p></div>`, '<button class="button secondary" data-action="reset">開啟新的一局</button><button class="button primary" data-action="close">關閉</button>'); }
 function showOrder() {
   try { pendingOrder = quote(state, selected, side, Number($('#quantity').value)); const q = pendingOrder, st = STOCKS.find(st => st.id === q.id);
     openModal(`確認${side === 'buy' ? '買進' : '賣出'}`, `<div class="modal-copy">${st.name} <span class="neutral">${st.id}</span><br>第 ${state.day} 日報價 · 送出後立即成交。</div><div class="modal-quote">${quoteRow('交易股數', `${money(q.qty)} 股`)}${quoteRow('成交價格', `$${money(q.price, 2)}`)}${quoteRow('交易金額', `$${money(q.amount, 2)}`)}${quoteRow('手續費', `$${money(q.fee)}`)}${q.tax ? quoteRow('證交稅', `$${money(q.tax)}`) : ''}${quoteRow(side === 'buy' ? '合計支出' : '合計入帳', `$${money(q.total, 2)}`)}</div><div id="modal-error" class="modal-error" role="alert"></div>`, '<button class="button secondary" data-action="close">再想一下</button><button class="button primary" data-action="execute">送出交易</button>');
@@ -181,7 +200,7 @@ document.addEventListener('click', e => {
     case 'guide': showGuide(); break;
     case 'close': $('#modal').close(); pendingOrder = null; break;
     case 'next': pause(); nextDay(); break;
-    case 'auto': if (autoTimer) { pause(); render(); } else { autoTimer = setInterval(nextDay, 2500); render(); } break;
+    case 'auto': if (tradingClock.running) pause(); else if (!state.finished) tradingClock.start(); break;
     case 'order': showOrder(); break;
     case 'execute': try { if (!pendingOrder) return; const q = pendingOrder; trade(state, q.id, q.side, q.qty); pendingOrder = null; save(); $('#modal').close(); render(); notify(`${q.side === 'buy' ? '買進' : '賣出'}成功 · ${money(q.qty)} 股已成交`); } catch (err) { $('#modal-error').textContent = err.message; } break;
     case 'cancel-deposit': safeAction(() => { cancelDeposit(state, Number(d.deposit)); $('#modal').close(); notify('定存已解約，本金退回可用現金。'); }); break;
@@ -193,7 +212,7 @@ document.addEventListener('click', e => {
     case 'result': showResult(); break;
     case 'export': exportJournal(); break;
     case 'reset': openModal('準備迎接新的市場？', '<div class="modal-copy">目前這局的進度將被取代，新的一局會重新給你 $1,000,000 與不同的價格波動。你可以先到投資紀錄匯出這次的決策。</div>', '<button class="button secondary" data-action="close">保留這一局</button><button class="button primary" data-action="confirm-reset">開始新的一局</button>'); break;
-    case 'confirm-reset': pause(); state = createGame(); view = 'market'; selected = '2801'; side = 'buy'; orderQty = 1000; query = ''; sector = 'all'; watchOnly = false; logoClicks = []; clockClicks = []; konami = []; $('#modal').close(); save(); render(); notify('已建立新的一局。'); break;
+    case 'confirm-reset': pause(); tradingClock.reset(); state = createGame(); view = 'market'; selected = '2801'; side = 'buy'; orderQty = 1000; query = ''; sector = 'all'; watchOnly = false; logoClicks = []; clockClicks = []; konami = []; $('#modal').close(); save(); render(); notify('已建立新的一局。'); break;
   }
 });
 document.addEventListener('input', e => { if (e.target.id === 'quantity') { orderQty = Number(e.target.value); updateQuote(); } if (e.target.id === 'stock-search') { query = e.target.value; renderTable(); } });
@@ -205,11 +224,11 @@ document.addEventListener('submit', e => {
   if (e.target.id === 'clue-form') { const code = $('#clue-code').value.trim().toUpperCase(); if (code === 'SOURCE-07') foundClue('source'); else notify('暗號還差一點。再看看你發現的線索？', true); }
 });
 document.addEventListener('keydown', e => { if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) || $('#modal').open) return; if (e.key.startsWith('Arrow')) e.preventDefault(); secretKey(e.key); });
-document.addEventListener('focusin', e => { if (e.target.matches('input,select') && autoTimer) { pause(); $('#auto-button').innerHTML = `${icon('play')}自動推進`; } });
+document.addEventListener('focusin', e => { if (e.target.matches('input,select') && tradingClock.running) pause(); });
 window.matchMedia('(max-width: 600px)').addEventListener('change', () => { if (view === 'market') render(); });
-document.addEventListener('visibilitychange', () => { if (document.hidden && autoTimer) { pause(); render(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden && tradingClock.running) pause(); });
 window.addEventListener('pagehide', () => { pause(); save(); });
-$('#modal').addEventListener('close', () => { pendingOrder = null; $('#auto-button').innerHTML = `${icon('play')}自動推進`; });
+$('#modal').addEventListener('close', () => { pendingOrder = null; updateClockUI(); });
 save(); render();
 if (invalidSave) notify('先前的存檔無法讀取，已建立新的一局。', true);
 else if (restored) notify(`歡迎回來，已恢復第 ${state.day} 日的投資進度。`);
