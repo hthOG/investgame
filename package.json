@@ -1,0 +1,14 @@
+{
+  "name": "future-exchange-investgame",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "未來交易所：三個月投資與情報探索模擬遊戲",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "build": "node scripts/check.mjs"
+  },
+  "engines": { "node": ">=20" }
+}

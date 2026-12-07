@@ -1,0 +1,139 @@
+export const INITIAL_CASH = 1_000_000;
+export const TOTAL_DAYS = 60;
+export const STOCKS = [
+  { id: '2801', name: '晶曜半導體', sector: '半導體', short: '晶', price: 186.5, color: '#a6c6ff', risk: 1.2 },
+  { id: '2802', name: '雲端智能', sector: 'AI 科技', short: '雲', price: 128.8, color: '#c4b6ff', risk: 1.4 },
+  { id: '2803', name: '光域精密', sector: '半導體', short: '光', price: 64.2, color: '#ffd995', risk: 1.1 },
+  { id: '2804', name: '森活零售', sector: '民生消費', short: '森', price: 92.6, color: '#8bdbc9', risk: 0.7 },
+  { id: '2805', name: '日常餐飲', sector: '民生消費', short: '日', price: 43.8, color: '#f7b7a8', risk: 0.8 },
+  { id: '2806', name: '遠洋航運', sector: '航運', short: '遠', price: 71.4, color: '#9ccafa', risk: 1.5 },
+  { id: '2807', name: '磐石金控', sector: '金融', short: '磐', price: 28.6, color: '#dbce9c', risk: 0.6 },
+  { id: '2808', name: '新葉生技', sector: '生技', short: '葉', price: 58.3, color: '#b7cda0', risk: 1.8 },
+  { id: '0050', name: '未來 50 ETF', sector: 'ETF', short: '50', price: 156.8, color: '#c6c9d0', risk: 0.55, etf: true },
+  { id: '0056', name: '穩健高息 ETF', sector: 'ETF', short: '息', price: 36.4, color: '#d1c2a8', risk: 0.4, etf: true },
+];
+export const EVENTS = [
+  { day: 5, id: '2801', change: .08, title: '晶曜新製程通過驗證，接獲長期訂單', body: '公司正式公告新製程通過主要客戶認證。新增訂單挹注營收，市場重新評估成長動能。', category: '產業快訊' },
+  { day: 9, id: '2806', change: -.09, title: '主要航線運價回落，遠洋營運承壓', body: '最新運價指數下修，供給增加使航商議價空間縮小。短期獲利預期遭到調降。', category: '全球市場' },
+  { day: 14, id: '2804', change: .065, title: '森活同店銷售成長，展店計畫如期推進', body: '網路上流傳的關店消息未獲證實。公司公告同店銷售成長，新據點如期開幕。', category: '企業公告' },
+  { day: 22, id: '2807', change: -.065, title: '磐石增提呆帳準備，短期獲利受影響', body: '金控提高風險準備，資本仍充足，但本期獲利低於市場預期。', category: '企業公告' },
+  { day: 28, id: '2803', change: .10, title: '光域獲新一代光通訊大單', body: '資料中心擴建帶動精密零件需求，供應鏈可望受益。實際貢獻仍取決於量產進度。', category: '產業快訊' },
+  { day: 35, id: '2808', change: -.14, title: '新葉臨床試驗延期，研發時程拉長', body: '主要試驗需要補充資料，產品上市時程延後。生技研發的高不確定性再次受到關注。', category: '企業公告' },
+  { day: 43, id: '2802', change: -.10, title: 'AI 資本支出放緩，雲端智能下修展望', body: '大型客戶調整建置進度。長期需求仍在，短期訂單遞延使股價承壓。', category: '科技觀察' },
+  { day: 50, id: '0050', change: .04, title: '市場風險偏好回升，大型股資金回流', body: '多個產業基本面改善，分散布局的大型股 ETF 受資金青睞。', category: '市場觀察' },
+  { day: 56, id: '2806', change: .10, title: '航線需求復甦，遠洋調升營運展望', body: '旺季訂單改善，先前回落的運價出現反彈。產業循環仍須持續追蹤。', category: '全球市場' },
+];
+export const CLUES = {
+  source: { title: '留在註解裡的備忘錄', text: '晶曜的工程團隊最近都在加班，聽說第 5 日會公布新製程認證。也許是好消息。', source: '原始碼備忘錄', stock: '2801', target: 5, direction: 1 },
+  logo: { title: '交易所的未接來電', text: '航運圈的朋友說，第 9 日的運價報告恐怕不好看。遠洋的風向，可能要變了。', source: '隱藏接線員', stock: '2806', target: 9, direction: -1 },
+  clock: { title: '鐘面背後的便條', text: '磐石的風控會議開得特別久。第 22 日公告前，留意銀行的風險準備。', source: '鐘面暗格', stock: '2807', target: 22, direction: -1 },
+  konami: { title: '老玩家的秘密頻道', text: '新葉的研究時程似乎卡住了，第 35 日可能傳出延期。這次要先想好最壞的情況。', source: '復古遊戲頻道', stock: '2808', target: 35, direction: -1 },
+  paid: { title: '咖啡廳裡的低語', text: '有人很肯定地說：森活會在第 14 日宣布大量關店，股價一定大跌。消息沒有附上任何資料。', source: '匿名耳語 · 未經查證', stock: '2804', target: 14, direction: -1 },
+};
+const round = n => Math.round(n * 100) / 100;
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+function random(state) { let t = state.rng += 0x6D2B79F5; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); state.rng >>>= 0; return ((t ^ t >>> 14) >>> 0) / 4294967296; }
+export function createGame(seed = Date.now() >>> 0) {
+  const s = { version: 1, seed, rng: seed, day: 0, cash: INITIAL_CASH, savings: 0, deposits: [], holdings: {}, market: {}, journal: [], clues: [], watchlist: ['2801', '2802', '0050'], equity: [INITIAL_CASH], peak: INITIAL_CASH, maxDrawdown: 0, realized: 0, interest: 0, fees: 0, trades: 0, nextId: 1, finished: false };
+  STOCKS.forEach(stock => {
+    let p = stock.price * .92;
+    const history = [];
+    for (let day = -29; day <= 0; day++) { const open = p; p *= 1 + (random(s) - .45) * .027 * stock.risk; history.push(candle(s, day, open, p)); }
+    const factor = stock.price / history.at(-1).close;
+    history.forEach(c => ['open', 'close', 'high', 'low'].forEach(k => c[k] = round(c[k] * factor)));
+    history.at(-1).close = stock.price;
+    s.market[stock.id] = { price: stock.price, history, start: stock.price };
+  });
+  return s;
+}
+function candle(s, day, open, close) { return { day, open: round(open), close: round(close), high: round(Math.max(open, close) * (1 + random(s) * .012)), low: round(Math.min(open, close) * (1 - random(s) * .012)), volume: Math.floor(2000 + random(s) * 15000) }; }
+export function totalAssets(s) { return round(s.cash + s.savings + s.deposits.reduce((a, d) => a + d.amount, 0) + STOCKS.reduce((a, st) => a + (s.holdings[st.id]?.qty || 0) * s.market[st.id].price, 0)); }
+export function stockValue(s) { return round(STOCKS.reduce((a, st) => a + (s.holdings[st.id]?.qty || 0) * s.market[st.id].price, 0)); }
+export function benchmark(s) { return (s.market['0050'].price / s.market['0050'].start - 1) * 100; }
+export function changePercent(s, id) { const h = s.market[id].history; return (h.at(-1).close / h.at(-2).close - 1) * 100; }
+export function quote(s, id, side, qty) {
+  if (!STOCKS.some(st => st.id === id)) throw new Error('請選擇有效的股票。');
+  if (!Number.isSafeInteger(qty) || qty <= 0 || qty > 10_000_000) throw new Error('請輸入有效的正整數股數。');
+  if (!['buy', 'sell'].includes(side)) throw new Error('交易方向錯誤。');
+  const amount = round(s.market[id].price * qty), fee = Math.max(20, Math.round(amount * .001425));
+  const tax = side === 'sell' ? Math.round(amount * (STOCKS.find(st => st.id === id).etf ? .001 : .003)) : 0;
+  return { id, side, qty, price: s.market[id].price, amount, fee, tax, total: round(side === 'buy' ? amount + fee : amount - fee - tax) };
+}
+export function maxBuy(s, id) { let q = Math.floor(s.cash / s.market[id].price); while (q > 0 && quote(s, id, 'buy', q).total > s.cash) q--; return q; }
+function log(s, type, title, amount, detail = '') { s.journal.unshift({ id: s.nextId++, day: s.day, type, title, amount: round(amount), detail }); }
+function track(s) { const assets = totalAssets(s); s.peak = Math.max(s.peak, assets); s.maxDrawdown = Math.max(s.maxDrawdown, (s.peak - assets) / s.peak * 100); s.equity[s.day] = assets; }
+export function trade(s, id, side, qty) {
+  if (s.finished) throw new Error('本次挑戰已結束，請開啟新的一局。');
+  const q = quote(s, id, side, qty), st = STOCKS.find(st => st.id === id), h = s.holdings[id] || { qty: 0, cost: 0 };
+  if (side === 'buy') {
+    if (q.total > s.cash) throw new Error('可用現金不足，請減少股數或從銀行提領。');
+    s.cash = round(s.cash - q.total); h.qty += qty; h.cost = round(h.cost + q.total); s.holdings[id] = h;
+  } else {
+    if (h.qty < qty) throw new Error('持有股數不足，不能放空。');
+    if (q.total < 0 && s.cash + q.total < 0) throw new Error('現金不足以支付最低交易手續費。');
+    const basis = h.cost / h.qty * qty; h.qty -= qty; h.cost = round(h.cost - basis); s.cash = round(s.cash + q.total); s.realized = round(s.realized + q.total - basis);
+    if (!h.qty) delete s.holdings[id];
+  }
+  s.trades++; s.fees += q.fee + q.tax;
+  log(s, side, `${side === 'buy' ? '買進' : '賣出'} ${st.name}`, side === 'buy' ? -q.total : q.total, `${qty.toLocaleString('en-US')} 股 × $${q.price.toFixed(2)} · 手續費 $${q.fee}${q.tax ? ` · 證交稅 $${q.tax}` : ''}`); track(s); return q;
+}
+function validAmount(amount) { if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 1_000_000_000) throw new Error('請輸入有效的正整數金額。'); }
+export function bank(s, action, amount, term = 20) {
+  if (s.finished) throw new Error('挑戰已結束。');
+  validAmount(amount);
+  if (!['save', 'withdraw', 'fixed'].includes(action)) throw new Error('銀行操作無效。');
+  if (action === 'withdraw') { if (amount > s.savings) throw new Error('活存餘額不足。'); s.savings = round(s.savings - amount); s.cash = round(s.cash + amount); log(s, 'bank', '活存提領', amount); }
+  else {
+    if (amount > s.cash) throw new Error('可用現金不足。');
+    if (action === 'fixed') {
+      if (![20, 40].includes(term) || s.day + term > TOTAL_DAYS) throw new Error('定存必須在挑戰結束前到期，請選擇較短期限。');
+      const d = { id: s.nextId++, amount, term, maturity: s.day + term, rate: term === 20 ? .004 : .01 }; s.deposits.push(d);
+      log(s, 'bank', `${term === 20 ? '一' : '二'}個月定存`, -amount, `第 ${d.maturity} 日到期 · 期滿利息 ${(d.rate * 100).toFixed(1)}%`);
+    } else { s.savings = round(s.savings + amount); log(s, 'bank', '存入活存', -amount); }
+    s.cash = round(s.cash - amount);
+  }
+  track(s);
+}
+export function cancelDeposit(s, id) { if (s.finished) throw new Error('挑戰已結束。'); const i = s.deposits.findIndex(d => d.id === id); if (i < 0) throw new Error('找不到這筆定存。'); const [d] = s.deposits.splice(i, 1); s.cash = round(s.cash + d.amount); log(s, 'bank', '定存提前解約', d.amount, '退回本金，利息不計。'); track(s); }
+export function unlock(s, key) {
+  if (!CLUES[key]) throw new Error('這組線索代碼沒有回應。');
+  if (s.clues.some(c => c.key === key)) throw new Error('這條情報已經在你的筆記裡了。');
+  if (s.finished) throw new Error('挑戰已結束，下一局再繼續探索。');
+  if (key === 'paid') { if (s.cash < 3000) throw new Error('可用現金不足 $3,000。'); s.cash -= 3000; log(s, 'intel', '咖啡廳情報費', -3000, '消息不保證正確。'); }
+  s.clues.push({ key, foundDay: s.day }); log(s, 'intel', `發現情報：${CLUES[key].title}`, 0, CLUES[key].source); track(s); return CLUES[key];
+}
+export function clueOutcome(s, key) { const c = CLUES[key]; if (s.day < c.target) return 'pending'; const e = EVENTS.find(e => e.id === c.stock && e.day === c.target); return Math.sign(e?.change || 0) === c.direction ? 'confirmed' : 'false'; }
+export function advanceDay(s) {
+  if (s.finished) throw new Error('本次挑戰已經結算。');
+  s.day++;
+  const sentiment = (random(s) - .47) * .012;
+  STOCKS.forEach(st => { const m = s.market[st.id], open = m.price, event = EVENTS.find(e => e.day === s.day && e.id === st.id); const delta = clamp(sentiment + (random(s) - .5) * .034 * st.risk + (event?.change || 0), -.20, .20); m.price = round(Math.max(2, open * (1 + delta))); m.history.push(candle(s, s.day, open, m.price)); });
+  if (s.day % 20 === 0) { const interest = round(s.savings * .001); s.savings = round(s.savings + interest); s.interest = round(s.interest + interest); if (interest) log(s, 'interest', '活存月底付息', interest); }
+  s.deposits = s.deposits.filter(d => { if (d.maturity > s.day) return true; const interest = round(d.amount * d.rate); s.cash = round(s.cash + d.amount + interest); s.interest = round(s.interest + interest); log(s, 'interest', '定存到期入帳', d.amount + interest, `本金 $${d.amount.toLocaleString('en-US')} · 利息 $${interest.toLocaleString('en-US')}`); return false; });
+  EVENTS.filter(e => e.day === s.day).forEach(e => log(s, 'news', e.title, 0));
+  s.finished = s.day === TOTAL_DAYS; track(s); return { monthEnd: s.day % 20 === 0, finished: s.finished };
+}
+export function news(s) {
+  const base = [
+    { day: 0, id: '0050', category: '投資入門', title: '把握第一筆資金：先決定配置，再選擇標的', body: '你有 100 萬模擬資金、60 個交易日。現金、股票與存款共同計入總資產。ETF 可以分散單一公司的風險，仍然會隨市場波動。' },
+    { day: 0, id: '2801', category: '市場觀察', title: '科技、消費與金融：三條產業線索值得追蹤', body: '半導體與 AI 題材波動較大；消費與金融股走勢相對平緩。消息只是一項參考，分散配置也很重要。' },
+    { day: 0, id: '2806', category: '情報筆記', title: '市場裡不只有新聞，線索也藏在細節之中', body: '留意重複出現的符號、看似平凡的鐘面，或是頁面背後的文字。發現線索後，可到情報室整理與驗證。' },
+  ];
+  const fillers = [
+    ['市場觀察', '多空觀望，投資人等待下一份企業公告', '市場每天的波動未必有明確原因。先衡量風險，再決定是否追價。'],
+    ['投資筆記', '高報酬伴隨高波動，留意持股集中度', '同產業持股可能一起漲跌。現金與存款能降低組合波動，但也可能錯過漲幅。'],
+    ['交易提醒', '頻繁進出之前，把交易成本也算進去', '手續費設有最低 20 元，賣出另計證交稅。少量高頻交易可能侵蝕獲利。'],
+  ];
+  for (let d = 3; d <= s.day; d += 4) { if (EVENTS.some(e => e.day === d)) continue; const f = fillers[Math.floor(d / 4) % fillers.length]; base.push({ day: d, category: f[0], title: f[1], body: f[2], id: '0050' }); }
+  return [...base, ...EVENTS.filter(e => e.day <= s.day)].sort((a, b) => b.day - a.day);
+}
+export function validateSave(value) {
+  if (!value || value.version !== 1 || !Number.isInteger(value.day) || value.day < 0 || value.day > 60 || !Number.isInteger(value.rng) || value.finished !== (value.day === 60)) return false;
+  if (!['cash', 'savings', 'peak', 'maxDrawdown', 'realized', 'fees', 'interest'].every(k => Number.isFinite(value[k])) || value.cash < 0 || value.savings < 0) return false;
+  if (!Array.isArray(value.deposits) || !Array.isArray(value.journal) || !Array.isArray(value.clues) || !Array.isArray(value.equity) || !Array.isArray(value.watchlist) || !value.holdings) return false;
+  if (value.clues.some(c => !CLUES[c.key]) || value.watchlist.some(id => !STOCKS.some(st => st.id === id))) return false;
+  if (value.equity.length !== value.day + 1 || value.equity.some(n => !Number.isFinite(n) || n < 0)) return false;
+  if (value.deposits.some(d => !Number.isFinite(d.amount) || d.amount <= 0 || ![20, 40].includes(d.term) || d.maturity <= value.day || d.maturity > 60 || ![.004, .01].includes(d.rate))) return false;
+  if (!Object.entries(value.holdings).every(([id, h]) => STOCKS.some(st => st.id === id) && Number.isSafeInteger(h.qty) && h.qty > 0 && Number.isFinite(h.cost) && h.cost > 0)) return false;
+  return STOCKS.every(st => { const m = value.market?.[st.id]; return Number.isFinite(m?.price) && m.price > 0 && m.start === st.price && Array.isArray(m.history) && m.history.length === 30 + value.day && m.history.every(c => ['open', 'close', 'high', 'low', 'volume'].every(k => Number.isFinite(c[k]) && c[k] > 0)); });
+}
