@@ -1,11 +1,13 @@
 const SESSION_KEY = 'future-exchange-classroom-v1';
 const PENDING_KEY = 'future-exchange-join-pending-v1';
+const HOST_KEY = 'future-exchange-host-device-v1';
 function read(key) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } }
 function write(key, value) { try { if (value) localStorage.setItem(key, JSON.stringify(value)); else localStorage.removeItem(key); } catch { /* Session stays usable in memory. */ } }
 function secret() { return [...crypto.getRandomValues(new Uint8Array(32))].map(n => n.toString(16).padStart(2, '0')).join(''); }
 export class ClassroomClient {
   constructor({ onUpdate, onStatus }) {
-    this.onUpdate = onUpdate; this.onStatus = onStatus; this.session = read(SESSION_KEY); this.payload = null; this.rooms = []; this.signedIn = false; this.connected = false; this.busy = false; this.loading = false; this.epoch = 0; this.serverOffset = 0; this.error = '';
+    this.onUpdate = onUpdate; this.onStatus = onStatus; this.session = read(SESSION_KEY); this.payload = null; this.rooms = []; this.connected = false; this.busy = false; this.loading = false; this.epoch = 0; this.serverOffset = 0; this.error = '';
+    this.hostSecret = read(HOST_KEY); if (typeof this.hostSecret !== 'string' || !/^[0-9a-f]{64}$/.test(this.hostSecret)) { this.hostSecret = secret(); write(HOST_KEY, this.hostSecret); }
     if (this.session && (!['teacher', 'student'].includes(this.session.role) || !/^[A-Z2-9]{6}$/.test(this.session.code || '') || (this.session.role === 'student' && (!this.session.id || !this.session.secret)))) this.session = null;
   }
   get active() { return !!this.session; }
@@ -13,7 +15,7 @@ export class ClassroomClient {
   get room() { return this.payload?.room; }
   get remainingMs() { const r = this.room; return !r ? 45000 : r.status === 'active' ? Math.max(0, r.nextAt - (Date.now() + this.serverOffset)) : r.remainingMs; }
   async request(path, body, auth = false) {
-    const headers = { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(auth ? { Authorization: `Bearer ${this.session.secret}` } : {}) };
+    const headers = { 'X-Room-Host-Key': this.hostSecret, ...(body ? { 'Content-Type': 'application/json' } : {}), ...(auth ? { Authorization: `Bearer ${this.session.secret}` } : {}) };
     let response;
     try { response = await fetch(path, { method: body ? 'POST' : 'GET', headers, ...(body ? { body: JSON.stringify(body) } : {}), credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(12000) }); }
     catch { throw new Error('連線中斷，請稍後重試；未確認的交易不會視為成交。'); }
@@ -24,7 +26,7 @@ export class ClassroomClient {
   apply(payload) { this.payload = payload; this.connected = true; this.error = ''; this.serverOffset = payload.room.serverNow - Date.now(); this.onUpdate(payload); }
   connect(session, payload) { this.epoch++; this.session = session; write(SESSION_KEY, session); this.apply(payload); }
   async loadRooms() {
-    try { const info = await this.request('/api/session'); this.signedIn = info.signedIn; if (info.signedIn) this.rooms = (await this.request('/api/classrooms')).rooms; this.error = ''; }
+    try { this.rooms = (await this.request('/api/classrooms')).rooms; this.error = ''; }
     catch (e) { this.error = e.message; }
     this.onStatus();
   }
@@ -53,7 +55,7 @@ export class ClassroomClient {
     finally { this.busy = false; this.onStatus(); }
   }
   async action(action) {
-    if (this.role !== 'student') throw new Error('教師模式不提供個人下單。');
+    if (this.role !== 'student') throw new Error('主辦模式不提供個人下單。');
     if (!this.connected || this.busy) throw new Error('請等待班級同步完成後再操作。');
     this.busy = true; this.onStatus(); const generation = this.epoch;
     const body = { ...action, requestId: crypto.randomUUID() };

@@ -9,8 +9,8 @@ const command = (command, day) => ({ command, expectedDay: day, requestId: crypt
 const student = name => ({ name, id: crypto.randomUUID(), secret: [...crypto.getRandomValues(new Uint8Array(32))].map(n => n.toString(16).padStart(2, '0')).join('') });
 const action = (data, expectedDay = 0) => ({ ...data, expectedDay, requestId: crypto.randomUUID() });
 
-test('teacher identity is required and other teachers cannot control or inspect a room', async t => {
-  const f = fixture(t); await assert.rejects(f.service.create(null, 'test'), e => e.status === 401);
+test('room ownership is required and other hosts cannot control or inspect a room', async t => {
+  const f = fixture(t); await assert.rejects(f.service.create(null, 'test'), e => e.status === 400);
   const r = await f.service.create('teacher-a', '測試班');
   await assert.rejects(f.service.teacher(r.code, 'teacher-b'), e => e.status === 403);
   await assert.rejects(f.service.control(r.code, 'teacher-b', command('start', 0)), e => e.status === 403);

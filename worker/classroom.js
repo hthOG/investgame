@@ -5,9 +5,13 @@ import { ClassroomStore } from './store.js';
 export class ClassroomError extends Error { constructor(message, status = 400) { super(message); this.status = status; } }
 const fail = (message, status) => { throw new ClassroomError(message, status); };
 const uid = request => request.headers.get('oai-authenticated-user-id');
+const ownerIds = owner => typeof owner === 'string' ? [owner] : [owner?.id, owner?.legacyId].filter(Boolean);
+const ownerKey = owner => ownerIds(owner)[0];
+const owns = (owner, room) => ownerIds(owner).includes(room.ownerId);
 const uuid = value => typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value);
 function name(value, length = 30) { const text = typeof value === 'string' ? value.normalize('NFKC').trim().replace(/\s+/g, ' ') : ''; if (!text || text.length > length || /[\u0000-\u001f]/.test(text)) fail(`請輸入 1–${length} 字的名稱。`); return text; }
 export async function tokenHash(value) { const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)); return [...new Uint8Array(bytes)].map(v => v.toString(16).padStart(2, '0')).join(''); }
+async function requestOwner(request) { const key = request.headers.get('x-room-host-key'); return { id: /^[0-9a-f]{64}$/.test(key || '') ? `host:${await tokenHash(key)}` : null, legacyId: uid(request) }; }
 function newCode() { const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; return [...crypto.getRandomValues(new Uint8Array(6))].map(v => alphabet[v % alphabet.length]).join(''); }
 function visibleGame(game) { const copy = structuredClone(game); delete copy.seed; delete copy.rng; Object.values(copy.market).forEach(m => delete m.technical); return copy; }
 export function publicRoom(room, now) { return { code: room.code, name: room.name, day: room.game.day, status: room.status, nextAt: room.nextAt, remainingMs: room.remainingMs, durationMs: DAY_DURATION_MS, revision: room.revision, serverNow: now }; }
@@ -17,13 +21,28 @@ export function studentSummary(member, now) {
 }
 export class ClassroomService {
   constructor(store, now = () => Date.now()) { this.store = store; this.now = now; }
+  async ownedRoom(code, owner) {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const room = await this.store.room(code); if (!room) fail('找不到房間。', 404);
+      if (!owns(owner, room)) fail('只有建立房間的主辦者可以管理。', 403);
+      // Existing account-owned rooms transfer only after that same owner proves access.
+      if (typeof owner !== 'string' && owner.id && owner.legacyId === room.ownerId && room.ownerId !== owner.id) {
+        const previous = room.ownerId; room.ownerId = owner.id;
+        if (!await this.store.adoptRoom(room, previous)) continue;
+        room.revision++;
+      }
+      return room;
+    }
+    fail('房間更新中，請稍後重試。', 503);
+  }
+  async list(owner) { const groups = await Promise.all(ownerIds(owner).map(id => this.store.rooms(id))); return [...new Map(groups.flat().map(room => [room.code, room])).values()].sort((a, b) => b.createdAt - a.createdAt); }
   async create(owner, title) {
-    if (!owner) fail('教師請先登入後建立班級。', 401);
+    if (!ownerKey(owner)) fail('無法準備房間，請重新整理頁面。', 400);
     const now = this.now(), seed = crypto.getRandomValues(new Uint32Array(1))[0];
     for (let attempt = 0; attempt < 5; attempt++) {
       const code = newCode();
       if (await this.store.room(code)) continue;
-      return this.store.insertRoom({ code, ownerId: owner, name: name(title, 60), seed, game: createGame(seed), status: 'waiting', nextAt: null, remainingMs: DAY_DURATION_MS, commands: [], createdAt: now, revision: 0 });
+      return this.store.insertRoom({ code, ownerId: ownerKey(owner), name: name(title, 60), seed, game: createGame(seed), status: 'waiting', nextAt: null, remainingMs: DAY_DURATION_MS, commands: [], createdAt: now, revision: 0 });
     }
     fail('無法建立班級，請稍後再試。', 503);
   }
@@ -41,10 +60,10 @@ export class ClassroomService {
     fail('班級更新中，請重試。', 503);
   }
   async control(code, owner, { command, requestId, expectedDay }) {
-    if (!owner) fail('教師請先登入。', 401);
+    await this.ownedRoom(code, owner);
     if (!uuid(requestId) || !['start', 'pause', 'next'].includes(command)) fail('控制指令無效。');
     for (let attempt = 0; attempt < 8; attempt++) {
-      const room = await this.currentRoom(code); if (room.ownerId !== owner) fail('只有建立此班級的老師可以控制進度。', 403);
+      const room = await this.currentRoom(code); if (!owns(owner, room)) fail('只有建立房間的主辦者可以控制進度。', 403);
       if (room.commands.includes(requestId)) return room;
       if (room.status === 'finished') fail('課程已完成。', 409);
       const now = this.now();
@@ -103,9 +122,9 @@ export class ClassroomService {
     fail('行情更新中，請稍後重試。', 503);
   }
   async teacher(code, owner) {
-    if (!owner) fail('教師請先登入。', 401);
+    await this.ownedRoom(code, owner);
     for (let attempt = 0; attempt < 5; attempt++) {
-      const room = await this.currentRoom(code); if (room.ownerId !== owner) fail('無法查看其他班級的學生資料。', 403);
+      const room = await this.currentRoom(code); if (!owns(owner, room)) fail('無法查看其他房間的學生資料。', 403);
       const rows = await this.store.members(code), lagging = rows.filter(m => m.game.day < room.game.day);
       lagging.forEach(m => this.sync(m, room));
       if (lagging.length && !await this.store.saveMembers(lagging, room.revision)) continue;
@@ -119,9 +138,10 @@ export async function handleClassroomRequest(request, db, now) {
   const json = (data, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
   try {
     const url = new URL(request.url), path = url.pathname;
-    if (path === '/api/session' && request.method === 'GET') return json({ signedIn: !!uid(request) });
+    if (path === '/api/session' && request.method === 'GET') return json({ hostingEnabled: true, loginRequired: false });
     if (!db) fail('班級伺服器尚未啟用，單人模式仍可使用。', 503);
     const service = new ClassroomService(new ClassroomStore(db), now);
+    const owner = await requestOwner(request);
     let body = {};
     if (request.method === 'POST') {
       const origin = request.headers.get('origin'); if (origin && origin !== url.origin) fail('拒絕跨網站操作。', 403);
@@ -131,15 +151,15 @@ export async function handleClassroomRequest(request, db, now) {
       if (!body || typeof body !== 'object' || Array.isArray(body)) fail('資料格式無效。');
     }
     if (path === '/api/classrooms') {
-      if (request.method === 'POST') { const room = await service.create(uid(request), body.name); return json(await service.teacher(room.code, uid(request)), 201); }
-      if (request.method === 'GET') { if (!uid(request)) fail('教師請先登入。', 401); return json({ rooms: (await service.store.rooms(uid(request))).map(r => publicRoom(r, service.now())) }); }
+      if (request.method === 'POST') { const room = await service.create(owner, body.name); return json(await service.teacher(room.code, owner), 201); }
+      if (request.method === 'GET') return json({ rooms: (await service.list(owner)).map(r => publicRoom(r, service.now())) });
     }
     const match = path.match(/^\/api\/classrooms\/([A-Z2-9]{6})\/(join|teacher|control|players\/([0-9a-f-]{36}))$/i);
     if (!match) fail('找不到此操作。', 404);
     const code = match[1].toUpperCase(), route = match[2];
     if (route === 'join' && request.method === 'POST') { const member = await service.join(code, body); return json(await service.player(code, member.id, body.secret), 201); }
-    if (route === 'teacher' && request.method === 'GET') return json(await service.teacher(code, uid(request)));
-    if (route === 'control' && request.method === 'POST') { await service.control(code, uid(request), body); return json(await service.teacher(code, uid(request))); }
+    if (route === 'teacher' && request.method === 'GET') return json(await service.teacher(code, owner));
+    if (route === 'control' && request.method === 'POST') { await service.control(code, owner, body); return json(await service.teacher(code, owner)); }
     if (match[3] && ['GET', 'POST'].includes(request.method)) { const secret = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') || ''; return json(await service.player(code, match[3], secret, request.method === 'POST' ? body : undefined)); }
     fail('不支援的請求方法。', 405);
   } catch (e) { if (!(e instanceof ClassroomError)) console.error('Classroom request failed:', e.message); return json({ error: e instanceof ClassroomError ? e.message : '班級服務暫時無法使用，請稍後再試。' }, e.status || 500); }

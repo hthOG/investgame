@@ -6,6 +6,7 @@ export class ClassroomStore {
   async rooms(owner) { const rows = await this.db.prepare('SELECT * FROM classroom_rooms WHERE owner_id = ? ORDER BY created_at DESC LIMIT 50').bind(owner).all(); return rows.results.map(r => this.unpackRoom(r)); }
   async insertRoom(room) { await this.db.prepare('INSERT INTO classroom_rooms(code, owner_id, name, data, created_at) VALUES (?, ?, ?, ?, ?)').bind(room.code, room.ownerId, room.name, JSON.stringify(room), room.createdAt).run(); return this.room(room.code); }
   async saveRoom(room) { const r = await this.db.prepare('UPDATE classroom_rooms SET data = ?, revision = revision + 1 WHERE code = ? AND revision = ?').bind(JSON.stringify(room), room.code, room.revision).run(); return r.meta.changes > 0; }
+  async adoptRoom(room, previousOwner) { const r = await this.db.prepare('UPDATE classroom_rooms SET owner_id = ?, data = ?, revision = revision + 1 WHERE code = ? AND owner_id = ? AND revision = ?').bind(room.ownerId, JSON.stringify(room), room.code, previousOwner, room.revision).run(); return r.meta.changes > 0; }
   async member(code, id) { return this.unpackMember(await this.db.prepare('SELECT * FROM classroom_members WHERE room_code = ? AND id = ?').bind(code, id).first()); }
   async members(code) { const rows = await this.db.prepare('SELECT * FROM classroom_members WHERE room_code = ? ORDER BY name COLLATE NOCASE, id').bind(code).all(); return rows.results.map(r => this.unpackMember(r)); }
   async insertMember(member) {

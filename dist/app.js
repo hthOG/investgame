@@ -68,7 +68,7 @@ function renderStats() {
 function render() {
   const meta = viewMeta[view];
   $('#nav').innerHTML = Object.entries(viewMeta).filter(([key]) => classroom.role !== 'teacher' || ['market', 'news', 'classroom'].includes(key)).map(([key, m]) => `<button class="nav-button ${view === key ? 'active' : ''}" data-view="${key}" ${view === key ? 'aria-current="page"' : ''} title="${m[0]}">${icon(m[3])}<span class="nav-label">${m[0]}</span>${key === 'intel' && state.clues.length ? `<span class="nav-count">${state.clues.length}</span>` : ''}</button>`).join('');
-  $('#breadcrumb').textContent = meta[0]; $('#page-title').textContent = view === 'classroom' && classroom.role === 'teacher' ? '教師模式' : meta[0];
+  $('#breadcrumb').textContent = meta[0]; $('#page-title').textContent = view === 'classroom' && classroom.role === 'teacher' ? '主辦模式' : meta[0];
   const month = Math.min(3, Math.ceil(Math.max(state.day, 1) / 20)), day = ((state.day - 1) % 20) + 1;
   $('#day-label').textContent = state.finished ? '三個月挑戰 · 已結算' : `第 ${month} 個月 · ${state.day ? `第 ${day} 日` : '準備日'} / 共 60 交易日`;
   $('#next-button').disabled = state.finished;
@@ -119,7 +119,7 @@ function updateQuote() {
   $('#order-estimate').innerHTML = `<div class="cost-rows"><div class="cost-row"><span>可用現金</span><strong>$ ${money(state.cash)}</strong></div><div class="cost-row"><span>委託價格</span><strong>$ ${money(state.market[selected].price, 2)}</strong></div><div class="cost-row"><span>交易金額</span><strong>${q ? `$ ${money(q.amount, 2)}` : '—'}</strong></div><div class="cost-row"><span>手續費${side === 'sell' ? ' + 證交稅' : '（預估）'}</span><strong>${q ? `$ ${money(q.fee + q.tax)}` : '—'}</strong></div></div><div class="order-total"><span>${side === 'buy' ? '預計支出' : '預計入帳'}</span><strong>${q ? `$ ${money(q.total, 2)}` : '—'}</strong></div>`;
   let error = !q ? '請輸入大於 0 的整數股數。' : side === 'buy' && q.total > state.cash ? '可用現金不足，請調整股數。' : side === 'sell' && qty > (state.holdings[selected]?.qty || 0) ? '持有股數不足，無法賣出。' : '';
   if (state.finished) error = '挑戰已結算，可以開啟新的一局。';
-  if (classroom.active && (classroom.role === 'teacher' || !classroom.connected || classroom.room?.status !== 'active')) error = classroom.role === 'teacher' ? '教師看盤模式不提供下單。' : !classroom.connected ? '請等待課堂同步後再下單。' : '請等待老師開放交易。';
+  if (classroom.active && (classroom.role === 'teacher' || !classroom.connected || classroom.room?.status !== 'active')) error = classroom.role === 'teacher' ? '主辦看盤模式不提供下單。' : !classroom.connected ? '請等待課堂同步後再下單。' : '請等待老師開放交易。';
   $('#order-error').textContent = error; $('#order-submit').disabled = Boolean(error);
 }
 function newsItem(n) { return `<article class="news-item"><div class="news-meta"><span class="news-tag">${n.category}</span><span>${n.day ? `第 ${n.day} 交易日` : '開局觀點'}</span></div><details><summary>${n.title}</summary><p>${n.body}</p>${n.id ? `<button class="text-button guide-link" data-select="${n.id}">查看相關標的 ${n.id}</button>` : ''}</details></article>`; }
