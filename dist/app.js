@@ -1,3 +1,5 @@
+import { ClassroomClient } from './classroom-client.js';
+import { renderClassroom, classroomCsv } from './classroom-ui.js';
 import { STOCKS, CLUES, INITIAL_CASH, TOTAL_DAYS, createGame, upgradeGame, totalAssets, stockValue, benchmark, changePercent, quote, maxBuy, trade, bank, cancelDeposit, unlock, clueOutcome, advanceDay, news, validateSave } from './engine.js';
 import { movingAverage } from './technical.js';
 import { DAY_DURATION_MS, createTradingClock } from './clock.js';
@@ -40,19 +42,22 @@ state ||= createGame();
 upgradeGame(state);
 let view = 'market', selected = '2801', side = 'buy', orderQty = 1000, range = 30, chartType = 'candle', watchOnly = false, sector = 'all', query = '', toastTimer, pendingOrder, logoClicks = [], clockClicks = [], konami = [], journalFilter = 'all';
 const tradingClock = createTradingClock({ onDay: nextDay, onTick: updateClockUI });
+let soloGame = state, selectedStudent = '', activeClassKey = '';
+const classroom = new ClassroomClient({ onUpdate: applyClassroom, onStatus: classroomStatus });
 const viewMeta = {
   market: ['市場總覽', '', '', 'grid'],
   portfolio: ['投資組合', '', '', 'wallet'],
   bank: ['數位銀行', '', '', 'bank'],
   news: ['市場新聞', '', '', 'news'],
-  intel: ['情報室', '', '', 'spy'],
+  intel: ['小道消息', '', '', 'spy'],
   journal: ['投資紀錄', '', '', 'journal'],
+  classroom: ['課堂', '', '', 'bank'],
 };
-function save() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); storageAvailable = true; } catch { storageAvailable = false; } updateSaveStatus(); }
-function updateSaveStatus() { $('#save-status').innerHTML = `${icon(storageAvailable ? 'shield' : 'info')}${storageAvailable ? '進度已自動儲存' : '無法存檔 · 請保留此頁'}`; }
+function save() { if (classroom.active) { updateSaveStatus(); return; } soloGame = state; try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); storageAvailable = true; } catch { storageAvailable = false; } updateSaveStatus(); }
+function updateSaveStatus() { if (classroom.active) { $('#save-status').innerHTML = `${icon(classroom.connected ? 'shield' : 'info')}${classroom.connected ? '課堂已同步' : '課堂同步中'}`; return; } $('#save-status').innerHTML = `${icon(storageAvailable ? 'shield' : 'info')}${storageAvailable ? '進度已自動儲存' : '無法存檔 · 請保留此頁'}`; }
 function notify(message, error = false) { clearTimeout(toastTimer); $('#toast').textContent = message; $('#toast').className = `toast visible${error ? ' error' : ''}`; toastTimer = setTimeout(() => $('#toast').classList.remove('visible'), 4500); }
-function safeAction(fn) { try { fn(); save(); render(); } catch (e) { notify(e.message, true); } }
-function setView(next) { if (!viewMeta[next]) return; view = next; render(); window.scrollTo({ top: 0, behavior: 'instant' }); }
+async function safeAction(fn, action) { try { if (classroom.active) { if (!action) throw new Error('課堂操作需由伺服器確認。'); await classroom.action({ ...action, expectedDay: state.day }); notify('操作已完成。'); } else fn(); save(); render(); return true; } catch (e) { notify(e.message, true); return false; } }
+function setView(next) { if (!viewMeta[next]) return; if (classroom.role === 'teacher' && !['market', 'news', 'classroom'].includes(next)) next = 'classroom'; view = next; render(); if (next === 'classroom' && !classroom.active) classroom.loadRooms(); window.scrollTo({ top: 0, behavior: 'instant' }); }
 function stockSymbol(st) { return `<span class="stock-symbol" style="background:${st.color}">${st.short}</span>`; }
 function drawSpark(values, positive = true, width = 100, height = 35) { const min = Math.min(...values), max = Math.max(...values), scale = max - min || 1; const points = values.map((v, i) => `${(i / Math.max(values.length - 1, 1) * width).toFixed(1)},${(height - 3 - (v - min) / scale * (height - 6)).toFixed(1)}`).join(' '); return `<svg viewBox="0 0 ${width} ${height}" class="mini-chart" aria-hidden="true"><polyline points="${points}" stroke="${positive ? '#f18b86' : '#78c8a7'}" fill="none" stroke-width="1.6" stroke-linejoin="round"/></svg>`; }
 function renderStats() {
@@ -62,17 +67,17 @@ function renderStats() {
 }
 function render() {
   const meta = viewMeta[view];
-  $('#nav').innerHTML = Object.entries(viewMeta).map(([key, m]) => `<button class="nav-button ${view === key ? 'active' : ''}" data-view="${key}" ${view === key ? 'aria-current="page"' : ''} title="${m[0]}">${icon(m[3])}<span class="nav-label">${m[0]}</span>${key === 'intel' && state.clues.length ? `<span class="nav-count">${state.clues.length}</span>` : ''}</button>`).join('');
-  $('#breadcrumb').textContent = meta[0]; $('#page-title').textContent = meta[0];
+  $('#nav').innerHTML = Object.entries(viewMeta).filter(([key]) => classroom.role !== 'teacher' || ['market', 'news', 'classroom'].includes(key)).map(([key, m]) => `<button class="nav-button ${view === key ? 'active' : ''}" data-view="${key}" ${view === key ? 'aria-current="page"' : ''} title="${m[0]}">${icon(m[3])}<span class="nav-label">${m[0]}</span>${key === 'intel' && state.clues.length ? `<span class="nav-count">${state.clues.length}</span>` : ''}</button>`).join('');
+  $('#breadcrumb').textContent = meta[0]; $('#page-title').textContent = view === 'classroom' && classroom.role === 'teacher' ? '教師模式' : meta[0];
   const month = Math.min(3, Math.ceil(Math.max(state.day, 1) / 20)), day = ((state.day - 1) % 20) + 1;
   $('#day-label').textContent = state.finished ? '三個月挑戰 · 已結算' : `第 ${month} 個月 · ${state.day ? `第 ${day} 日` : '準備日'} / 共 60 交易日`;
   $('#next-button').disabled = state.finished;
   $('#next-button').innerHTML = state.finished ? `挑戰已完成 ${icon('check')}` : `下一交易日 ${icon('calendar')}`;
   $('#auto-button').disabled = state.finished;
   updateClockUI();
-  $('#ticker').innerHTML = STOCKS.slice(0, 6).map(st => `<button class="ticker-item" data-select="${st.id}"><b>${st.name}</b><span>${money(state.market[st.id].price, 2)}</span><em class="${signClass(changePercent(state, st.id))}">${percent(changePercent(state, st.id))}</em></button>`).join('<i class="ticker-separator" aria-hidden="true"></i>');
-  renderStats(); updateSaveStatus();
-  $('#content').innerHTML = ({ market: renderMarket, portfolio: renderPortfolio, bank: renderBank, news: renderNews, intel: renderIntel, journal: renderJournal })[view]();
+  renderTicker();
+  renderStats(); $('#stats').hidden = view !== 'portfolio' || classroom.role === 'teacher'; updateSaveStatus(); updateClassBanner();
+  $('#content').innerHTML = ({ market: renderMarket, portfolio: renderPortfolio, bank: renderBank, news: renderNews, intel: renderIntel, journal: renderJournal, classroom: () => renderClassroom(classroom, selectedStudent) })[view]();
   if (view === 'market') { renderTable(); updateQuote(); }
 }
 function chartSvg() {
@@ -111,9 +116,10 @@ function renderTrade() {
 function updateQuote() {
   const qty = Number($('#quantity')?.value); let q;
   try { q = quote(state, selected, side, qty); } catch { q = null; }
-  $('#order-estimate').innerHTML = `<div class="cost-rows"><div class="cost-row"><span>委託價格</span><strong>$ ${money(state.market[selected].price, 2)}</strong></div><div class="cost-row"><span>交易金額</span><strong>${q ? `$ ${money(q.amount, 2)}` : '—'}</strong></div><div class="cost-row"><span>手續費${side === 'sell' ? ' + 證交稅' : '（預估）'}</span><strong>${q ? `$ ${money(q.fee + q.tax)}` : '—'}</strong></div></div><div class="order-total"><span>${side === 'buy' ? '預計支出' : '預計入帳'}</span><strong>${q ? `$ ${money(q.total, 2)}` : '—'}</strong></div>`;
+  $('#order-estimate').innerHTML = `<div class="cost-rows"><div class="cost-row"><span>可用現金</span><strong>$ ${money(state.cash)}</strong></div><div class="cost-row"><span>委託價格</span><strong>$ ${money(state.market[selected].price, 2)}</strong></div><div class="cost-row"><span>交易金額</span><strong>${q ? `$ ${money(q.amount, 2)}` : '—'}</strong></div><div class="cost-row"><span>手續費${side === 'sell' ? ' + 證交稅' : '（預估）'}</span><strong>${q ? `$ ${money(q.fee + q.tax)}` : '—'}</strong></div></div><div class="order-total"><span>${side === 'buy' ? '預計支出' : '預計入帳'}</span><strong>${q ? `$ ${money(q.total, 2)}` : '—'}</strong></div>`;
   let error = !q ? '請輸入大於 0 的整數股數。' : side === 'buy' && q.total > state.cash ? '可用現金不足，請調整股數。' : side === 'sell' && qty > (state.holdings[selected]?.qty || 0) ? '持有股數不足，無法賣出。' : '';
   if (state.finished) error = '挑戰已結算，可以開啟新的一局。';
+  if (classroom.active && (classroom.role === 'teacher' || !classroom.connected || classroom.room?.status !== 'active')) error = classroom.role === 'teacher' ? '教師看盤模式不提供下單。' : !classroom.connected ? '請等待課堂同步後再下單。' : '請等待老師開放交易。';
   $('#order-error').textContent = error; $('#order-submit').disabled = Boolean(error);
 }
 function newsItem(n) { return `<article class="news-item"><div class="news-meta"><span class="news-tag">${n.category}</span><span>${n.day ? `第 ${n.day} 交易日` : '開局觀點'}</span></div><details><summary>${n.title}</summary><p>${n.body}</p>${n.id ? `<button class="text-button guide-link" data-select="${n.id}">查看相關標的 ${n.id}</button>` : ''}</details></article>`; }
@@ -140,14 +146,15 @@ function renderBank() {
 }
 function renderNews() { return `<div class="wide-layout"><section class="panel news-page"><div class="panel-header"><h2>公開新聞時間線</h2><small>隨交易日更新 · 最新在前</small></div><div class="news-list">${news(state).map(newsItem).join('')}</div></section><div class="stack"><section class="panel"><div class="panel-header"><h2>讀消息的三個習慣</h2></div><div class="panel-body"><p class="section-copy"><strong>先看來源，再看標題。</strong><br>企業公告、產業觀察與匿名消息，可信度各有不同。</p><p class="section-copy"><strong>把消息放回時間線。</strong><br>好消息可能已反映在股價，過期線索也無法預告未來。</p><p class="section-copy"><strong>先想損失，再想報酬。</strong><br>單一消息不應決定全部資金的去向。</p><button class="button secondary" data-view="intel">查看我的情報筆記</button></div></section></div></div>`; }
 function renderIntel() {
-  const channels = [['code', '頁面背後', '有些文字，只寫給願意多看一層的人。', 'source'], ['spy', '神祕接線員', '交易所的標誌，似乎不只是一個標誌。', 'logo'], ['clock', '時間的暗格', '試著在同一個時刻，多問幾次時間。', 'clock'], ['game', '老玩家頻道', '想想那組經典的方向鍵。結尾是 B、A。', 'konami']];
-  return `<div class="stack"><section class="panel intel-hero"><p class="intel-description">線索可從網頁原始碼、特定操作與暗號取得。消息可能失實，並於指定事件日驗證。</p><div class="intel-channels">${channels.map(([ico, title, body, key]) => `<article class="channel-card">${icon(ico)}<h3>${title}</h3><p>${body}</p><span class="channel-status">${state.clues.some(c => c.key === key) ? '✓ 已發現' : '尚未發現'}</span></article>`).join('')}</div><div class="progress-track"><span style="width:${state.clues.length / 5 * 100}%"></span></div><div class="progress-meta"><span>情報收集進度</span><span>${state.clues.length} / 5</span></div></section><div class="wide-layout"><section class="panel"><div class="panel-header"><h2>${icon('journal')}我的情報筆記</h2><small>消息在指定事件日後驗證</small></div><div class="panel-body">${state.clues.length ? [...state.clues].reverse().map(found => { const c = CLUES[found.key], outcome = clueOutcome(state, found.key), expired = found.foundDay >= c.target; return `<article class="clue-card"><div class="clue-top"><span>${c.source} · 第 ${found.foundDay} 日發現</span><b class="badge ${outcome}">${outcome === 'pending' ? '等待驗證' : outcome === 'confirmed' ? '方向已應驗' : '消息落空'}</b></div><h3>${c.title}</h3><p>${c.text}</p><div class="clue-bottom"><span>${c.stock} · 第 ${c.target} 日事件</span><span>${expired ? '取得時已過事件日' : outcome === 'false' ? '記得：流傳，不代表事實。' : outcome === 'confirmed' ? '事件方向與消息一致' : `還有 ${c.target - state.day} 個交易日`}</span></div>${outcome === 'false' ? '<p class="muted-copy" style="margin-top:12px">實際公告與傳言相反。請到市場新聞核對完整內容，別把肯定的語氣當成證據。</p>' : ''}</article>`; }).join('') : `<div class="empty-state">${icon('spy')}<strong>尚無情報</strong>可透過上方途徑探索，或取得咖啡廳消息。</div>`}</div></section><div class="stack"><section class="panel"><div class="panel-header"><h2>${icon('key')}線索兌換處</h2></div><div class="panel-body"><p class="section-copy">找到頁面裡的秘密代碼了嗎？在這裡留下你的發現。</p><form id="clue-form" class="clue-input"><input id="clue-code" placeholder="輸入線索代碼" aria-label="線索代碼" autocomplete="off" maxlength="40" required><button class="button primary" ${state.finished ? 'disabled' : ''}>解鎖</button></form><p class="muted-copy">電腦可以檢視網頁原始碼；手機玩家也能從標誌、鐘面與咖啡廳開始探索。</p></div></section><section class="panel"><div class="panel-header"><h2>${icon('coffee')}街角咖啡廳</h2><span class="rate-badge">$3,000</span></div><div class="panel-body"><p class="section-copy">角落有人正在談論一家公司。一杯特調的價格，換一段未經查證的耳語。</p><button class="button secondary" data-action="coffee" ${state.finished || state.clues.some(c => c.key === 'paid') ? 'disabled' : ''}>${state.clues.some(c => c.key === 'paid') ? '這段耳語已記下' : '買杯咖啡，聽聽消息'}</button><p class="muted-copy">每局限一次。費用會從可用現金扣除；付費也不保證消息正確。</p></div></section><section class="panel"><div class="panel-header"><h2>需要一點提示？</h2></div><div class="panel-body"><details><summary class="text-button">展開探索提示</summary><p class="muted-copy">標誌喜歡五次問候；鐘面喜歡三次詢問。它們都偏愛連續、輕快的節奏。</p><p class="muted-copy">經典遊戲暗號的開頭是「上、上、下、下」。手機玩家可用下方按鍵輸入完整暗號。</p><div class="presets">${[['↑', 'ArrowUp'], ['↓', 'ArrowDown'], ['←', 'ArrowLeft'], ['→', 'ArrowRight'], ['B', 'b'], ['A', 'a']].map(([label, key]) => `<button data-secret-key="${key}" aria-label="暗號 ${label}">${label}</button>`).join('')}</div><button class="text-button" data-action="logo-hint">手機探索：問候接線員</button></details></div></section></div></div></div>`;
+  return `<div class="stack"><section class="panel rumor-progress"><div class="progress-meta"><span>小道消息</span><span>${state.clues.length} / 5</span></div><div class="progress-track"><span style="width:${state.clues.length / 5 * 100}%"></span></div></section><div class="wide-layout"><section class="panel"><div class="panel-header"><h2>已取得消息</h2></div><div class="panel-body">${state.clues.length ? [...state.clues].reverse().map(found => { const c = CLUES[found.key], outcome = clueOutcome(state, found.key); return `<article class="clue-card"><div class="clue-top"><span>第 ${found.foundDay} 日取得</span><b class="badge ${outcome}">${outcome === 'pending' ? '待驗證' : outcome === 'confirmed' ? '方向應驗' : '消息落空'}</b></div><h3>${c.title}</h3><p>${c.text}</p><div class="clue-bottom"><span>${c.stock} · 第 ${c.target} 日</span><span>${found.foundDay >= c.target ? '取得時已過事件日' : outcome === 'pending' ? '未經證實' : '可與公開新聞核對'}</span></div></article>`; }).join('') : '<div class="empty-state">尚未取得消息。</div>'}</div></section><div class="stack"><section class="panel"><div class="panel-header"><h2>消息代碼</h2></div><div class="panel-body"><form id="clue-form" class="clue-input"><input id="clue-code" placeholder="輸入代碼" aria-label="線索代碼" autocomplete="off" maxlength="40" required><button class="button primary" ${state.finished ? 'disabled' : ''}>確認</button></form></div></section><section class="panel"><div class="panel-header"><h2>街角咖啡廳</h2><span class="rate-badge">$3,000</span></div><div class="panel-body"><button class="button secondary" data-action="coffee" ${state.finished || state.clues.some(c => c.key === 'paid') ? 'disabled' : ''}>${state.clues.some(c => c.key === 'paid') ? '已取得消息' : '購買消息'}</button><p class="muted-copy">匿名耳語，每局一次。</p></div></section></div></div></div>`;
 }
 function renderJournal() {
   const items = state.journal.filter(j => journalFilter === 'all' || (journalFilter === 'trade' ? ['buy', 'sell'].includes(j.type) : journalFilter === 'bank' ? ['bank', 'interest'].includes(j.type) : ['intel', 'news'].includes(j.type)));
   return `<div class="wide-layout"><section class="panel"><div class="panel-header"><h2>決策時間線</h2><button class="text-button" data-action="export">${icon('download')} 匯出紀錄</button></div><div class="table-toolbar"><div class="segmented">${[['all', '全部'], ['trade', '交易'], ['bank', '銀行'], ['intel', '消息']].map(([key, label]) => `<button data-journal-filter="${key}" class="${journalFilter === key ? 'active' : ''}">${label}</button>`).join('')}</div></div><div class="journal-list">${items.length ? items.map(j => `<article class="journal-item"><span class="journal-icon">${icon(j.type === 'intel' ? 'spy' : j.type === 'news' ? 'news' : ['bank', 'interest'].includes(j.type) ? 'bank' : 'coins')}</span><div class="journal-info"><h3>${esc(j.title)}</h3><p>${esc(j.detail || (j.type === 'news' ? '事件已公開，可至市場新聞閱讀完整內容。' : '資金異動已記錄'))}</p></div><div class="journal-amount ${signClass(j.amount)}">${j.amount ? `${j.amount > 0 ? '+' : '−'}$${money(Math.abs(j.amount), 2)}` : '—'}<small>第 ${j.day} 日</small></div></article>`).join('') : `<div class="empty-state">${icon('journal')}<strong>尚無紀錄</strong>成交、存提與情報事件會依時間列出。</div>`}</div></section><div class="stack"><section class="panel"><div class="panel-header"><h2>本局摘要</h2></div><div class="panel-body">${metric('挑戰進度', `${state.day} / 60 日`)}${metric('累計交易', `${state.trades} 筆`)}${metric('已發現情報', `${state.clues.length} / 5`)}${metric('情報方向應驗', `${state.clues.filter(c => clueOutcome(state, c.key) === 'confirmed').length} 則`)}${metric('交易費用與稅', `$${money(state.fees)}`)}<p class="muted-copy">進度只儲存在目前瀏覽器。清除網站資料會移除存檔；匯出紀錄可以保留本局決策。</p></div></section><section class="panel"><div class="panel-header"><h2>投資人的小提醒</h2></div><div class="panel-body"><p class="section-copy">回顧時，除了「賺了多少」，也可以問自己：</p><p class="muted-copy">我為什麼買進？<br>我願意承受多少損失？<br>我有沒有把傳言當成事實？<br>下一次，我想做出什麼改變？</p></div></section></div></div>`;
 }
 function updateClockUI() {
+  if (classroom.active) { const r = classroom.room; $('#auto-button').hidden = true; $('#next-button').hidden = true; $('#day-label').textContent = r ? `第 ${r.day} / 60 交易日 · 教師控制` : '課堂同步中'; $('#day-countdown').textContent = !classroom.connected ? '連線中斷' : r.status === 'active' ? `下一日 ${Math.ceil(classroom.remainingMs / 1000)} 秒` : ({waiting:'等待老師開盤',paused:'老師已暫停',finished:'已結束'}[r.status] || '同步中'); return; }
+  $('#auto-button').hidden = false; $('#next-button').hidden = false;
   const seconds = Math.ceil(tradingClock.remainingMs / 1000);
   $('#auto-button').innerHTML = `${icon(tradingClock.running ? 'pause' : 'play')}${tradingClock.running ? '暫停時間' : tradingClock.remainingMs < DAY_DURATION_MS ? '繼續計時' : '自動推進'}`;
   const status = $('#day-countdown');
@@ -155,6 +162,7 @@ function updateClockUI() {
 }
 function pause() { tradingClock.pause(); }
 function nextDay() {
+  if (classroom.active) return;
   try { const result = advanceDay(state); tradingClock.reset(); save(); if (result.monthEnd) pause(); render(); if (result.finished) showResult(); else if (result.monthEnd) showMonth(); }
   catch (e) { pause(); notify(e.message, true); render(); }
 }
@@ -163,16 +171,16 @@ function openModal(title, content, actions = '') {
   $('#modal-body').innerHTML = `<div class="modal-top"><div><h2 id="modal-title">${title}</h2></div><button class="modal-close" data-action="close" aria-label="關閉視窗">${icon('close')}</button></div>${content}${actions ? `<div class="modal-actions">${actions}</div>` : ''}`;
   if (!$('#modal').open) $('#modal').showModal();
 }
-function showGuide() { openModal('遊戲規則與費率', `<div class="modal-copy"><p>你有 <strong>$1,000,000</strong> 模擬資金、<strong>60 個交易日</strong>（每 20 日為一個月）。目標是累積資產，也學會辨別消息與承擔風險。</p><ol><li><strong>觀察市場：</strong>點選股票查看 K 線、5／10／20 日均線與成交量。紅漲綠跌。非新聞行情可能呈現趨勢、回檔、雙底／雙頂、頭肩及整理突破，也可能出現假突破；型態不保證後續方向。</li><li><strong>配置資金：</strong>現股以「股」為單位交易，不可放空或借款。也可存入銀行。</li><li><strong>探索情報：</strong>原始碼、標誌、鐘面與鍵盤暗號，都可能藏著消息。消息有真假，也有時效。</li><li><strong>推進時間：</strong>自動推進固定每交易日 45 秒，無速度切換；可隨時暫停或手動前進一日。下單輸入、確認視窗、月底及切至背景時自動暫停，恢復後接續剩餘秒數。</li><li><strong>完成挑戰：</strong>第 60 日按現金、持股市值與存款總和結算，不強制賣出。可查看報酬、費用與最大回落。</li></ol><h3>費率與存款</h3><p>交易手續費 0.1425%，最低 $20。賣出另收股票 0.3%、ETF 0.1% 證交稅。活存每月底付 0.1%；20 日定存期滿 0.4%，40 日定存期滿 1.0%；提前解約僅退本金。以上均為遊戲設定。</p><h3>儲存與操作</h3><p>每次操作自動儲存於此瀏覽器。手機可在情報室使用暗號按鍵。所有行情與公司皆為虛構，本遊戲不提供真實投資建議。</p></div>`, '<button class="button secondary" data-action="reset">開啟新的一局</button><button class="button primary" data-action="close">關閉</button>'); }
+function showGuide() { openModal('遊戲規則與費率', `<div class="modal-copy"><p>你有 <strong>$1,000,000</strong> 模擬資金、<strong>60 個交易日</strong>（每 20 日為一個月）。目標是累積資產，也學會辨別消息與承擔風險。</p><ol><li><strong>觀察市場：</strong>點選股票查看 K 線、5／10／20 日均線與成交量。紅漲綠跌。非新聞行情可能呈現趨勢、回檔、雙底／雙頂、頭肩及整理突破，也可能出現假突破；型態不保證後續方向。</li><li><strong>配置資金：</strong>現股以「股」為單位交易，不可放空或借款。也可存入銀行。</li><li><strong>探索情報：</strong>小道消息可能失實，請與公開資訊交叉核對。</li><li><strong>推進時間：</strong>自動推進固定每交易日 45 秒，無速度切換；可隨時暫停或手動前進一日。下單輸入、確認視窗、月底及切至背景時自動暫停，恢復後接續剩餘秒數。</li><li><strong>完成挑戰：</strong>第 60 日按現金、持股市值與存款總和結算，不強制賣出。可查看報酬、費用與最大回落。</li></ol><h3>費率與存款</h3><p>交易手續費 0.1425%，最低 $20。賣出另收股票 0.3%、ETF 0.1% 證交稅。活存每月底付 0.1%；20 日定存期滿 0.4%，40 日定存期滿 1.0%；提前解約僅退本金。以上均為遊戲設定。</p><h3>儲存與操作</h3><p>單人進度儲存於本機；課堂交易由伺服器保存，交易日由老師控制。所有行情與公司皆為虛構，本遊戲不提供真實投資建議。</p></div>`, `<button class="button secondary" data-action="${classroom.active ? 'class-show' : 'reset'}">${classroom.active ? '返回課堂' : '開啟新的一局'}</button><button class="button primary" data-action="close">關閉</button>`); }
 function showOrder() {
-  try { pendingOrder = quote(state, selected, side, Number($('#quantity').value)); const q = pendingOrder, st = STOCKS.find(st => st.id === q.id);
+  try { pendingOrder = { ...quote(state, selected, side, Number($('#quantity').value)), day: state.day }; const q = pendingOrder, st = STOCKS.find(st => st.id === q.id);
     openModal(`確認${side === 'buy' ? '買進' : '賣出'}`, `<div class="modal-copy">${st.name} <span class="neutral">${st.id}</span><br>第 ${state.day} 日報價 · 送出後立即成交。</div><div class="modal-quote">${quoteRow('交易股數', `${money(q.qty)} 股`)}${quoteRow('成交價格', `$${money(q.price, 2)}`)}${quoteRow('交易金額', `$${money(q.amount, 2)}`)}${quoteRow('手續費', `$${money(q.fee)}`)}${q.tax ? quoteRow('證交稅', `$${money(q.tax)}`) : ''}${quoteRow(side === 'buy' ? '合計支出' : '合計入帳', `$${money(q.total, 2)}`)}</div><div id="modal-error" class="modal-error" role="alert"></div>`, '<button class="button secondary" data-action="close">再想一下</button><button class="button primary" data-action="execute">送出交易</button>');
   } catch (e) { notify(e.message, true); }
 }
 function quoteRow(label, val) { return `<div class="cost-row"><span>${label}</span><strong>${val}</strong></div>`; }
 function showMonth() { openModal(`第 ${state.day / 20} 月結算`, `<div class="modal-copy">本月已結束，利息及到期定存已入帳。可調整配置後繼續。</div><div class="result-grid"><div><span>目前總資產</span><strong>$${money(totalAssets(state))}</strong></div><div><span>累計報酬</span><strong class="${signClass(totalAssets(state) - INITIAL_CASH)}">${percent((totalAssets(state) / INITIAL_CASH - 1) * 100)}</strong></div></div>`, '<button class="button secondary" data-action="portfolio">查看投資組合</button><button class="button primary" data-action="close">繼續挑戰</button>'); }
 function showResult() { const returns = (totalAssets(state) / INITIAL_CASH - 1) * 100; openModal('挑戰結算', `<div class="modal-copy">60 個交易日已完成，以下依期末持股市值結算。</div><div class="result-label">期末總資產</div><div class="result-number">$${money(totalAssets(state))}</div><div class="result-grid"><div><span>挑戰報酬率</span><strong class="${signClass(returns)}">${percent(returns)}</strong></div><div><span>同期未來 50 ETF</span><strong>${percent(benchmark(state))}</strong></div><div><span>最大資產回落</span><strong>${money(state.maxDrawdown, 2)}%</strong></div><div><span>發現的秘密</span><strong>${state.clues.length} / 5</strong></div></div><p class="muted-copy">持股以第 60 日市價計入資產，未扣除尚未發生的賣出費稅。交易共 ${state.trades} 筆，費稅 $${money(state.fees)}，銀行利息 $${money(state.interest, 2)}。</p>`, '<button class="button secondary" data-action="portfolio">查看投資組合</button><button class="button primary" data-action="export">匯出紀錄</button>'); }
-function foundClue(key) { try { const clue = unlock(state, key); save(); render(); openModal('已取得隱藏情報', `<div class="modal-copy"><span class="badge">${clue.source}</span><h3>${clue.title}</h3><p>${clue.text}</p><p>情報已收進筆記。${state.day >= clue.target ? '這條線索的事件日已過，可以到新聞核對結果。' : '等指定的事件日到來，再回頭看看它是否應驗。'}</p></div>`, '<button class="button primary" data-action="intel">打開情報筆記</button>'); } catch (e) { notify(e.message, true); } }
+async function foundClue(key) { try { let clue; if (classroom.active) { await classroom.action({ type:'clue', key, expectedDay:state.day }); clue = CLUES[key]; } else clue = unlock(state, key); save(); render(); openModal('已取得消息', `<div class="modal-copy"><h3>${clue.title}</h3><p>${clue.text}</p></div>`, '<button class="button primary" data-action="intel">查看消息</button>'); } catch(e) { notify(e.message, true); } }
 function countSecret(which) { const now = Date.now(); if (which === 'logo') { logoClicks = [...logoClicks.filter(t => now - t < 4500), now]; if (logoClicks.length >= 5) { logoClicks = []; foundClue('logo'); } } else { clockClicks = [...clockClicks.filter(t => now - t < 3000), now]; if (clockClicks.length >= 3) { clockClicks = []; foundClue('clock'); } } }
 function secretKey(key) { const seq = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'b', 'a']; konami.push(key.length === 1 ? key.toLowerCase() : key); konami = konami.slice(-seq.length); if (konami.join(',') === seq.join(',')) { konami = []; foundClue('konami'); } }
 function exportJournal() {
@@ -181,10 +189,17 @@ function exportJournal() {
   const csv = '\uFEFF' + [header, ...rows].map(row => row.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' })), link = document.createElement('a'); link.href = url; link.download = `未來交易所-第${state.day}日-決策紀錄.csv`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); notify('決策紀錄已匯出。');
 }
-document.addEventListener('click', e => {
+document.addEventListener('click', async e => {
   const el = e.target.closest('button'); if (!el || el.disabled) return;
   const d = el.dataset;
-  if (el.id === 'brand') return countSecret('logo'); if (el.id === 'session-clock') return countSecret('clock');
+  if (el.id === 'brand' || el.id === 'mobile-brand') return countSecret('logo'); if (el.id === 'session-clock') return countSecret('clock');
+  if (Object.hasOwn(d, 'student')) { selectedStudent = d.student; render(); return; }
+  if (d.openRoom) { try { await classroom.openTeacher(d.openRoom); } catch(e) { notify(e.message,true); } return; }
+  if (d.classCommand) { try { await classroom.control(d.classCommand); } catch(e) { notify(e.message,true); } return; }
+  if (d.action === 'class-show') { $('#modal').close(); setView('classroom'); return; }
+  if (d.action === 'class-leave') { classroom.leave(); activeClassKey=''; state=soloGame; tradingClock.reset(); selectedStudent=''; view='classroom'; render(); classroom.loadRooms(); return; }
+  if (d.action === 'class-copy') { const link=location.origin+'/?room='+classroom.session.code; try { await navigator.clipboard.writeText(link); notify('加入連結已複製。'); } catch { notify(link); } return; }
+  if (d.action === 'class-export') { const url=URL.createObjectURL(new Blob([classroomCsv(classroom.payload)],{type:'text/csv;charset=utf-8;'})); const a=document.createElement('a');a.href=url;a.download=classroom.session.code+'-班級紀錄.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return; }
   if (d.view) return setView(d.view);
   if (d.select) { selected = d.select; side = 'buy'; setView('market'); return; }
   if (d.watch) { const i = state.watchlist.indexOf(d.watch); i < 0 ? state.watchlist.push(d.watch) : state.watchlist.splice(i, 1); save(); render(); return; }
@@ -200,10 +215,10 @@ document.addEventListener('click', e => {
     case 'guide': showGuide(); break;
     case 'close': $('#modal').close(); pendingOrder = null; break;
     case 'next': pause(); nextDay(); break;
-    case 'auto': if (tradingClock.running) pause(); else if (!state.finished) tradingClock.start(); break;
+    case 'auto': if (classroom.active) break; if (tradingClock.running) pause(); else if (!state.finished) tradingClock.start(); break;
     case 'order': showOrder(); break;
-    case 'execute': try { if (!pendingOrder) return; const q = pendingOrder; trade(state, q.id, q.side, q.qty); pendingOrder = null; save(); $('#modal').close(); render(); notify(`${q.side === 'buy' ? '買進' : '賣出'}成功 · ${money(q.qty)} 股已成交`); } catch (err) { $('#modal-error').textContent = err.message; } break;
-    case 'cancel-deposit': safeAction(() => { cancelDeposit(state, Number(d.deposit)); $('#modal').close(); notify('定存已解約，本金退回可用現金。'); }); break;
+    case 'execute': try { if (!pendingOrder) return; const q = pendingOrder; if (classroom.active) await classroom.action({type:'trade',stock:q.id,side:q.side,qty:q.qty,expectedDay:q.day}); else trade(state, q.id, q.side, q.qty); pendingOrder = null; save(); $('#modal').close(); render(); notify(`${q.side === 'buy' ? '買進' : '賣出'}成功 · ${money(q.qty)} 股已成交`); } catch (err) { $('#modal-error').textContent = err.message; } break;
+    case 'cancel-deposit': if (await safeAction(() => { cancelDeposit(state, Number(d.deposit)); notify('定存已解約，本金退回可用現金。'); }, {type:'cancel',depositId:Number(d.deposit)})) $('#modal').close(); break;
     case 'portfolio': $('#modal').close(); setView('portfolio'); break;
     case 'intel': $('#modal').close(); setView('intel'); break;
     case 'coffee': openModal('一杯咖啡，一段耳語', `<div class="modal-copy">取得這段消息將從現金扣除 <strong>$3,000</strong>。匿名消息可能有誤，也可能已過時。要留下來聽聽嗎？</div>`, '<button class="button secondary" data-action="close">先離開</button><button class="button primary" data-action="buy-coffee">支付 $3,000</button>'); break;
@@ -211,16 +226,17 @@ document.addEventListener('click', e => {
     case 'logo-hint': countSecret('logo'); break;
     case 'result': showResult(); break;
     case 'export': exportJournal(); break;
-    case 'reset': openModal('準備迎接新的市場？', '<div class="modal-copy">目前這局的進度將被取代，新的一局會重新給你 $1,000,000 與不同的價格波動。你可以先到投資紀錄匯出這次的決策。</div>', '<button class="button secondary" data-action="close">保留這一局</button><button class="button primary" data-action="confirm-reset">開始新的一局</button>'); break;
-    case 'confirm-reset': pause(); tradingClock.reset(); state = createGame(); view = 'market'; selected = '2801'; side = 'buy'; orderQty = 1000; query = ''; sector = 'all'; watchOnly = false; logoClicks = []; clockClicks = []; konami = []; $('#modal').close(); save(); render(); notify('已建立新的一局。'); break;
+    case 'reset': if (classroom.active) { notify('課堂紀錄由老師管理；可在課堂頁返回單人模式。'); break; } openModal('準備迎接新的市場？', '<div class="modal-copy">目前這局的進度將被取代，新的一局會重新給你 $1,000,000 與不同的價格波動。你可以先到投資紀錄匯出這次的決策。</div>', '<button class="button secondary" data-action="close">保留這一局</button><button class="button primary" data-action="confirm-reset">開始新的一局</button>'); break;
+    case 'confirm-reset': if(classroom.active) break; pause(); tradingClock.reset(); state = createGame(); view = 'market'; selected = '2801'; side = 'buy'; orderQty = 1000; query = ''; sector = 'all'; watchOnly = false; logoClicks = []; clockClicks = []; konami = []; $('#modal').close(); save(); render(); notify('已建立新的一局。'); break;
   }
 });
 document.addEventListener('input', e => { if (e.target.id === 'quantity') { orderQty = Number(e.target.value); updateQuote(); } if (e.target.id === 'stock-search') { query = e.target.value; renderTable(); } });
 document.addEventListener('change', e => { if (e.target.id === 'sector-filter') { sector = e.target.value; renderTable(); } });
-document.addEventListener('submit', e => {
+document.addEventListener('submit', async e => {
   e.preventDefault();
-  if (e.target.id === 'savings-form') safeAction(() => { const op = e.submitter?.value || 'save'; bank(state, op, Number($('#savings-amount').value)); notify(op === 'save' ? '資金已存入活存。' : '資金已提領至可用現金。'); });
-  if (e.target.id === 'fixed-form') safeAction(() => { bank(state, 'fixed', Number($('#fixed-amount').value), Number($('#fixed-term').value)); notify('定存已建立，到期會自動入帳。'); });
+  if (['class-create-form','class-join-form'].includes(e.target.id)) { if(classroom.busy)return; classroom.busy=true; try { if(e.target.id==='class-create-form') await classroom.create($('#class-name').value); else await classroom.join($('#class-code').value,$('#class-student-name').value); } catch(err) { notify(err.message,true); } finally { classroom.busy=false; classroomStatus(); } return; }
+  if (e.target.id === 'savings-form') { const op=e.submitter?.value||'save', amount=Number($('#savings-amount').value); await safeAction(() => { bank(state,op,amount); notify('操作已完成。'); }, {type:'bank',action:op,amount}); }
+  if (e.target.id === 'fixed-form') { const amount=Number($('#fixed-amount').value),term=Number($('#fixed-term').value); await safeAction(() => { bank(state,'fixed',amount,term); notify('定存已建立，到期會自動入帳。'); }, {type:'bank',action:'fixed',amount,term}); }
   if (e.target.id === 'clue-form') { const code = $('#clue-code').value.trim().toUpperCase(); if (code === 'SOURCE-07') foundClue('source'); else notify('暗號還差一點。再看看你發現的線索？', true); }
 });
 document.addEventListener('keydown', e => { if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) || $('#modal').open) return; if (e.key.startsWith('Arrow')) e.preventDefault(); secretKey(e.key); });
@@ -230,5 +246,36 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && tra
 window.addEventListener('pagehide', () => { pause(); save(); });
 $('#modal').addEventListener('close', () => { pendingOrder = null; updateClockUI(); });
 save(); render();
+classroom.startPolling();
+if (classroom.active) { view='classroom'; render(); classroom.refresh(); } else if (new URLSearchParams(location.search).has('room') || new URLSearchParams(location.search).has('classroom')) setView('classroom');
 if (invalidSave) notify('先前的存檔無法讀取，已建立新的一局。', true);
 else if (restored) notify(`歡迎回來，已恢復第 ${state.day} 日的投資進度。`);
+
+function updateClassBanner() {
+  const banner=$('#classroom-banner'); banner.hidden=!classroom.active || view==='classroom';
+  if (!banner.hidden) banner.innerHTML=`<span>${esc(classroom.room?.name || '課堂')} · ${classroom.role==='teacher'?'教師檢視':esc(classroom.payload?.member?.name || '學生')} · ${classroom.connected?'由老師控制進度':'連線中斷，交易暫停'}</span><button class="text-button" data-view="classroom">課堂</button>`;
+}
+function renderWithDrafts() {
+  const focus=document.activeElement?.id, values=[...document.querySelectorAll('#content input[id],#content select[id]')].map(el=>[el.id,el.value]);
+  const expanded = new Set([...document.querySelectorAll('#content details[open]')].map(el => el.querySelector('summary')?.textContent));
+  render(); for(const [id,value] of values) {const el=document.getElementById(id);if(el)el.value=value;}
+  document.querySelectorAll('#content details').forEach(el => { if (expanded.has(el.querySelector('summary')?.textContent)) el.open = true; });
+  if(focus && document.getElementById(focus)) document.getElementById(focus).focus({preventScroll:true});
+  if(view==='market') updateQuote();
+}
+function applyClassroom(payload) {
+  const key=classroom.session.role+':'+classroom.session.code+':'+(classroom.session.id||'');
+  const watch=state.watchlist; state=payload.game; state.watchlist=watch||state.watchlist;
+  pause(); if(activeClassKey!==key) {activeClassKey=key;view='classroom';selectedStudent='';}
+  if(pendingOrder && pendingOrder.day!==state.day && $('#modal-error')) $('#modal-error').textContent='交易日已更新，請關閉後依新報價重新確認。';
+  renderWithDrafts();
+}
+function classroomStatus(tick=false) { updateClockUI(); if(tick)return; updateSaveStatus(); updateClassBanner(); if(view==='classroom') renderWithDrafts(); else if(view==='market') updateQuote(); }
+
+function renderTicker() {
+  const root=$('#ticker');
+  if(!root.querySelector('.ticker-track')) {
+    root.innerHTML=`<div class="ticker-track">${[false,true].map(duplicate=>`<div class="ticker-copy" ${duplicate?'aria-hidden="true"':''}>${STOCKS.map(st=>`<button class="ticker-item" data-select="${st.id}" data-ticker-id="${st.id}" ${duplicate?'tabindex="-1"':''}><b>${st.name}</b><span class="ticker-price"></span><em></em></button>`).join('<i class="ticker-separator" aria-hidden="true"></i>')}</div>`).join('')}</div>`;
+  }
+  root.querySelectorAll('[data-ticker-id]').forEach(el=>{ const id=el.dataset.tickerId,change=changePercent(state,id); el.querySelector('.ticker-price').textContent=money(state.market[id].price,2); const value=el.querySelector('em');value.textContent=percent(change);value.className=signClass(change); });
+}

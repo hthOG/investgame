@@ -17,18 +17,18 @@
   <a class="skip-link" href="#main">跳至主要內容</a>
   <div class="app-shell">
     <aside class="sidebar">
-      <button id="brand" class="brand" aria-label="未來交易所標誌" title="每個細節，都值得多看一眼。"><span class="brand-mark">F<span>↗</span></span><span class="brand-text">未來交易所</span></button>
+      <button id="brand" class="brand" aria-label="未來交易所標誌"><span class="brand-mark">F<span>↗</span></span><span class="brand-text">未來交易所</span></button>
       
       <nav id="nav" aria-label="主要導覽"></nav>
       <div class="sidebar-bottom"><button class="quiet help-button" data-action="guide"><span data-icon="help"></span> 遊戲指南</button><button class="quiet" data-action="reset"><span data-icon="refresh"></span> 開啟新的一局</button></div>
       <div class="rail-footer">模擬交易 · 本機存檔</div>
     </aside>
     <div class="workspace">
-      <header class="topbar"><div class="breadcrumb">模擬交易<strong id="breadcrumb" class="sr-only">市場總覽</strong></div><div class="header-right"><span id="save-status" class="save-status"></span><button class="icon-button" data-action="guide" aria-label="遊戲指南"><span data-icon="help"></span></button></div></header>
+      <header class="topbar"><div class="breadcrumb"><button id="mobile-brand" class="mobile-brand" aria-label="未來交易所">F</button>模擬交易<strong id="breadcrumb" class="sr-only">市場總覽</strong></div><div class="header-right"><span id="save-status" class="save-status"></span><button class="icon-button" data-action="guide" aria-label="遊戲指南"><span data-icon="help"></span></button></div></header>
       <div id="ticker" class="ticker" aria-label="市場行情"></div>
       <main id="main" tabindex="-1">
-        <section class="page-heading"><div><h1 id="page-title">市場總覽</h1></div><div class="session-control"><button id="session-clock" class="session-clock" title="時間的背後，也許有答案。" aria-label="模擬交易時間"><span data-icon="calendar"></span><span id="day-label"></span></button><span id="day-countdown" class="day-countdown" role="timer" aria-label="交易日倒數">每交易日 45 秒</span><div class="session-buttons"><button id="auto-button" class="button secondary" data-action="auto"></button><button id="next-button" class="button primary" data-action="next">下一交易日 <span data-icon="calendar"></span></button></div></div></section>
-        <section id="stats" class="stats-grid" aria-label="帳戶摘要"></section>
+        <section class="page-heading"><div><h1 id="page-title">市場總覽</h1></div><div class="session-control"><button id="session-clock" class="session-clock" aria-label="模擬交易時間"><span data-icon="calendar"></span><span id="day-label"></span></button><span id="day-countdown" class="day-countdown" role="timer" aria-label="交易日倒數">每交易日 45 秒</span><div class="session-buttons"><button id="auto-button" class="button secondary" data-action="auto"></button><button id="next-button" class="button primary" data-action="next">下一交易日 <span data-icon="calendar"></span></button></div></div></section>
+        <div id="classroom-banner" class="classroom-banner" hidden></div><section id="stats" class="stats-grid" aria-label="帳戶摘要"></section>
         <div id="content"></div>
         <footer class="main-footer"><span>所有公司、價格與消息皆為虛構 · 僅供遊戲與教學</span><button class="text-button" data-action="guide">玩法與費率</button></footer>
       </main>

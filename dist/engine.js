@@ -103,29 +103,29 @@ export function bank(s, action, amount, term = 20) {
 }
 export function cancelDeposit(s, id) { if (s.finished) throw new Error('挑戰已結束。'); const i = s.deposits.findIndex(d => d.id === id); if (i < 0) throw new Error('找不到這筆定存。'); const [d] = s.deposits.splice(i, 1); s.cash = round(s.cash + d.amount); log(s, 'bank', '定存提前解約', d.amount, '退回本金，利息不計。'); track(s); }
 export function unlock(s, key) {
-  if (!CLUES[key]) throw new Error('這組線索代碼沒有回應。');
+  if (!Object.hasOwn(CLUES, key)) throw new Error('這組線索代碼沒有回應。');
   if (s.clues.some(c => c.key === key)) throw new Error('這條情報已經在你的筆記裡了。');
   if (s.finished) throw new Error('挑戰已結束，下一局再繼續探索。');
   if (key === 'paid') { if (s.cash < 3000) throw new Error('可用現金不足 $3,000。'); s.cash -= 3000; log(s, 'intel', '咖啡廳情報費', -3000, '消息不保證正確。'); }
   s.clues.push({ key, foundDay: s.day }); log(s, 'intel', `發現情報：${CLUES[key].title}`, 0, CLUES[key].source); track(s); return CLUES[key];
 }
 export function clueOutcome(s, key) { const c = CLUES[key]; if (s.day < c.target) return 'pending'; const e = EVENTS.find(e => e.id === c.stock && e.day === c.target); return Math.sign(e?.change || 0) === c.direction ? 'confirmed' : 'false'; }
-export function advanceDay(s) {
+export function advanceDay(s, { events = EVENTS } = {}) {
   if (s.finished) throw new Error('本次挑戰已經結算。');
   s.day++;
   const sentiment = (random(s) - .5) * .0018;
   const sectors = Object.fromEntries([...new Set(STOCKS.map(st => st.sector))].map(sector => [sector, (random(s) - .5) * .0012]));
-  STOCKS.forEach(st => { const m = s.market[st.id], event = EVENTS.find(e => e.day === s.day && e.id === st.id); m.history.push(nextTechnicalCandle(() => random(s), m, st, { day: s.day, event: event?.change || 0, sentiment: sentiment + sectors[st.sector] })); });
+  STOCKS.forEach(st => { const m = s.market[st.id], event = events.find(e => e.day === s.day && e.id === st.id); m.history.push(nextTechnicalCandle(() => random(s), m, st, { day: s.day, event: event?.change || 0, sentiment: sentiment + sectors[st.sector] })); });
   if (s.day % 20 === 0) { const interest = round(s.savings * .001); s.savings = round(s.savings + interest); s.interest = round(s.interest + interest); if (interest) log(s, 'interest', '活存月底付息', interest); }
   s.deposits = s.deposits.filter(d => { if (d.maturity > s.day) return true; const interest = round(d.amount * d.rate); s.cash = round(s.cash + d.amount + interest); s.interest = round(s.interest + interest); log(s, 'interest', '定存到期入帳', d.amount + interest, `本金 $${d.amount.toLocaleString('en-US')} · 利息 $${interest.toLocaleString('en-US')}`); return false; });
-  EVENTS.filter(e => e.day === s.day).forEach(e => log(s, 'news', e.title, 0));
+  events.filter(e => e.day === s.day).forEach(e => log(s, 'news', e.title, 0));
   s.finished = s.day === TOTAL_DAYS; track(s); return { monthEnd: s.day % 20 === 0, finished: s.finished };
 }
 export function news(s) {
   const base = [
     { day: 0, id: '0050', category: '投資入門', title: '把握第一筆資金：先決定配置，再選擇標的', body: '你有 100 萬模擬資金、60 個交易日。現金、股票與存款共同計入總資產。ETF 可以分散單一公司的風險，仍然會隨市場波動。' },
     { day: 0, id: '2801', category: '市場觀察', title: '科技、消費與金融：三條產業線索值得追蹤', body: '半導體與 AI 題材波動較大；消費與金融股走勢相對平緩。消息只是一項參考，分散配置也很重要。' },
-    { day: 0, id: '2806', category: '情報筆記', title: '市場裡不只有新聞，線索也藏在細節之中', body: '留意重複出現的符號、看似平凡的鐘面，或是頁面背後的文字。發現線索後，可到情報室整理與驗證。' },
+    { day: 0, id: '2806', category: '資訊判讀', title: '留意公告發布時點，區分事實與傳言', body: '尚未公告的消息可能失實；公開資訊發布後，價格也可能同時受到既有走勢影響。請核對來源與發布交易日。' },
   ];
   const fillers = [
     ['市場觀察', '多空觀望，投資人等待下一份企業公告', '市場每天的波動未必有明確原因。先衡量風險，再決定是否追價。'],
@@ -139,7 +139,7 @@ export function validateSave(value) {
   if (!value || value.version !== 1 || !Number.isInteger(value.day) || value.day < 0 || value.day > 60 || !Number.isInteger(value.rng) || value.finished !== (value.day === 60)) return false;
   if (!['cash', 'savings', 'peak', 'maxDrawdown', 'realized', 'fees', 'interest'].every(k => Number.isFinite(value[k])) || value.cash < 0 || value.savings < 0) return false;
   if (!Array.isArray(value.deposits) || !Array.isArray(value.journal) || !Array.isArray(value.clues) || !Array.isArray(value.equity) || !Array.isArray(value.watchlist) || !value.holdings) return false;
-  if (value.clues.some(c => !CLUES[c.key]) || value.watchlist.some(id => !STOCKS.some(st => st.id === id))) return false;
+  if (value.clues.some(c => !Object.hasOwn(CLUES, c.key)) || value.watchlist.some(id => !STOCKS.some(st => st.id === id))) return false;
   if (value.equity.length !== value.day + 1 || value.equity.some(n => !Number.isFinite(n) || n < 0)) return false;
   if (value.deposits.some(d => !Number.isFinite(d.amount) || d.amount <= 0 || ![20, 40].includes(d.term) || d.maturity <= value.day || d.maturity > 60 || ![.004, .01].includes(d.rate))) return false;
   if (!Object.entries(value.holdings).every(([id, h]) => STOCKS.some(st => st.id === id) && Number.isSafeInteger(h.qty) && h.qty > 0 && Number.isFinite(h.cost) && h.cost > 0)) return false;
