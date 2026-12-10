@@ -1,4 +1,4 @@
-import { REPORTS } from './fundamentals.js';
+import { scenarioFor } from './engine.js';
 
 const number = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 0 });
 const signed = n => `${n > 0 ? '+' : ''}${n.toFixed(2)}%`;
@@ -6,7 +6,8 @@ const signed = n => `${n > 0 ? '+' : ''}${n.toFixed(2)}%`;
 export function renderReports(state, stocks, id) {
   const companies = stocks.filter(stock => !stock.etf);
   const stock = companies.find(company => company.id === id) || companies[0];
-  const report = REPORTS[stock.id];
+  const { reports } = scenarioFor(state);
+  const report = reports[stock.id];
   const released = state.day >= report.day;
   const historical = report.day < (state.financialsFrom ?? state.day + 1);
   const prices = state.market[stock.id].history;
@@ -36,9 +37,9 @@ export function renderReports(state, stocks, id) {
   const status = released
     ? `<strong>${announcement}</strong><span>${historical ? '既有存檔補列財報，歷史價格保留。' : dayReturn === null ? '' : `公告日收盤漲跌 ${signed(dayReturn)}`}</span>`
     : `<strong>${announcement}</strong><span>本季實際數字於公告後揭露</span>`;
-  const calendar = [...companies].sort((a, b) => REPORTS[a.id].day - REPORTS[b.id].day)
+  const calendar = [...companies].sort((a, b) => reports[a.id].day - reports[b.id].day)
     .map(company => {
-      const date = REPORTS[company.id].day;
+      const date = reports[company.id].day;
       return `<li><button class="owned-room" data-report="${company.id}" aria-pressed="${company.id === stock.id}"><span>${company.name}<small>${company.id}</small></span><span>第 ${date} 日 · ${state.day >= date ? '已公布' : '待公布'}</span></button></li>`;
     }).join('');
   return `<div class="reports-layout">

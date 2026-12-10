@@ -22,7 +22,7 @@ test('each company has two internally consistent quarters and its own release da
 });
 
 test('public news and financial statement values are released on the same day', () => {
-  const s = createGame(42);
+  const s = createGame(42, { scenario: false });
   for (let day = 0; day <= 60; day++) {
     for (const e of FINANCIAL_EVENTS) {
       const published = day >= e.day;
@@ -44,7 +44,7 @@ test('public news and financial statement values are released on the same day', 
 
 test('financial releases match their modeled shock across 40 seeds while other stocks retain their path', () => {
   for (let seed = 1; seed <= 40; seed++) {
-    const s = createGame(seed);
+    const s = createGame(seed, { scenario: false });
     for (let day = 1; day <= 60; day++) {
       const e = FINANCIAL_EVENTS.find(event => event.day === day);
       const control = e && structuredClone(s);
@@ -65,7 +65,7 @@ test('financial releases match their modeled shock across 40 seeds while other s
 });
 
 test('upgraded classroom members and late arrivals get the same prices without retroactive repricing', () => {
-  const room = { game: createGame(284) }, member = { game: createGame(284) };
+  const room = { game: createGame(284, { scenario: false }) }, member = { game: createGame(284, { scenario: false }) };
   for (let day = 1; day <= 22; day++) {
     advanceDay(room.game, { reports: [] });
     if (day <= 6) advanceDay(member.game, { reports: [] });
@@ -77,7 +77,7 @@ test('upgraded classroom members and late arrivals get the same prices without r
   assert.deepEqual(room.game.market, oldMarket);
   while (room.game.day < 32) advanceDay(room.game);
   const service = new ClassroomService();
-  const late = { game: createGame(284) };
+  const late = { game: createGame(284, { scenario: false }) };
   for (const student of [member, late]) {
     service.sync(student, room);
     assert.deepEqual(student.game.market, room.game.market);

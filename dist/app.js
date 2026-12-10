@@ -1,7 +1,8 @@
 import { ClassroomClient } from './classroom-client.js';
 import { renderClassroom, classroomCsv } from './classroom-ui.js';
 import { renderReports } from './reports-ui.js';
-import { STOCKS, CLUES, INITIAL_CASH, TOTAL_DAYS, MAX_ORDER_SHARES, createGame, upgradeGame, totalAssets, stockValue, benchmark, changePercent, quote, maxBuy, trade, bank, cancelDeposit, unlock, clueOutcome, advanceDay, news, validateSave } from './engine.js';
+import { STOCKS, INITIAL_CASH, TOTAL_DAYS, MAX_ORDER_SHARES, createGame, upgradeGame, scenarioFor, totalAssets, stockValue, benchmark, changePercent, quote, maxBuy, trade, bank, cancelDeposit, unlock, clueOutcome, advanceDay, news, validateSave } from './engine.js';
+import { competitionStandings } from './competition.js';
 import { movingAverage } from './technical.js';
 import { DAY_DURATION_MS, createTradingClock } from './clock.js';
 
@@ -36,11 +37,22 @@ const iconPaths = {
 };
 const icon = (name, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name] || iconPaths.chart}</svg>`;
 document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML = icon(el.dataset.icon));
-const STORAGE_KEY = 'future-exchange-save-v1';
-let state, storageAvailable = true, restored = false, invalidSave = false;
-try { const raw = localStorage.getItem(STORAGE_KEY); if (raw) { const data = JSON.parse(raw); if (validateSave(data)) { state = data; restored = true; } else invalidSave = true; } } catch { storageAvailable = false; }
-state ||= createGame();
-upgradeGame(state);
+const SOLO_SAVES = { regular: 'future-exchange-save-v1', competition: 'future-exchange-competition-v1' };
+const SOLO_MODE = 'future-exchange-solo-mode';
+let storageAvailable = true, invalidSave = false, soloMode = 'regular';
+const savedGames = {};
+for (const [mode, key] of Object.entries(SOLO_SAVES)) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) continue;
+    const data = JSON.parse(raw);
+    if (validateSave(data) && Boolean(data.competition) === (mode === 'competition')) savedGames[mode] = upgradeGame(data);
+    else invalidSave = true;
+  } catch { storageAvailable = false; }
+}
+try { if (savedGames.competition && localStorage.getItem(SOLO_MODE) === 'competition') soloMode = 'competition'; } catch { /* Optional UI preference. */ }
+const restored = Boolean(savedGames[soloMode]);
+let state = savedGames[soloMode] ?? createGame();
 let view = 'market', selected = '2801', side = 'buy', orderQty = 1000, range = 30, watchOnly = false, sector = 'all', query = '', toastTimer, pendingOrder, logoClicks = [], clockClicks = [], konami = [], journalFilter = 'all';
 const tradingClock = createTradingClock({ onDay: nextDay, onTick: updateClockUI });
 let soloGame = state, selectedStudent = '', activeClassKey = '';
@@ -60,9 +72,20 @@ const viewMeta = {
   reports: ['公司財報', '', '', 'chart'],
   intel: ['小道消息', '', '', 'spy'],
   journal: ['投資紀錄', '', '', 'journal'],
+  competition: ['單人競賽', '', '', 'game'],
   classroom: ['課堂', '', '', 'bank'],
 };
-function save() { if (classroom.active) { updateSaveStatus(); return; } soloGame = state; try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); storageAvailable = true; } catch { storageAvailable = false; } updateSaveStatus(); }
+function save() {
+  if (!classroom.active) {
+    soloGame = savedGames[soloMode] = state;
+    try {
+      localStorage.setItem(SOLO_SAVES[soloMode], JSON.stringify(state));
+      localStorage.setItem(SOLO_MODE, soloMode);
+      storageAvailable = true;
+    } catch { storageAvailable = false; }
+  }
+  updateSaveStatus();
+}
 function updateSaveStatus() { if (classroom.active) { $('#save-status').innerHTML = `${icon(classroom.connected ? 'shield' : 'info')}${classroom.connected ? '課堂已同步' : '課堂同步中'}`; return; } $('#save-status').innerHTML = `${icon(storageAvailable ? 'shield' : 'info')}${storageAvailable ? '進度已自動儲存' : '無法存檔 · 請保留此頁'}`; }
 function notify(message, error = false, action = null) {
   const toast = $('#toast');
@@ -80,14 +103,34 @@ function notify(message, error = false, action = null) {
 }
 async function safeAction(fn, action) { try { if (classroom.active) { if (!action) throw new Error('課堂操作需由伺服器確認。'); await classroom.action({ ...action, expectedDay: state.day }); notify('操作已完成。'); } else fn(); save(); render(); return true; } catch (e) { notify(e.message, true); return false; } }
 const hostViews = ['market', 'news', 'reports', 'classroom'];
-function setView(next) { if (!viewMeta[next]) return; if (classroom.role === 'teacher' && !hostViews.includes(next)) next = 'classroom'; view = next; render(); if (next === 'classroom' && !classroom.active) classroom.loadRooms(); window.scrollTo({ top: 0, behavior: 'instant' }); }
+function setView(next) { if (!viewMeta[next] || (next === 'competition' && (classroom.active || !state.competition))) return; if (classroom.role === 'teacher' && !hostViews.includes(next)) next = 'classroom'; view = next; render(); if (next === 'classroom' && !classroom.active) classroom.loadRooms(); window.scrollTo({ top: 0, behavior: 'instant' }); }
+function loadSoloGame(mode, { restart = false, destination = 'market' } = {}) {
+  if (classroom.active) return;
+  if (mode !== soloMode) save();
+  soloMode = mode;
+  state = (restart ? null : savedGames[mode]) ?? createGame(undefined, { competition: mode === 'competition' });
+  pause();
+  tradingClock.reset();
+  pendingOrder = chartInspection = equityInspection = null;
+  selected = '2801';
+  side = 'buy';
+  orderQty = 1000;
+  query = '';
+  sector = 'all';
+  watchOnly = false;
+  marketPane = 'quotes';
+  logoClicks = []; clockClicks = []; konami = [];
+  $('#modal').close();
+  save();
+  setView(destination);
+}
 function renderNav() {
   const entries = classroom.role === 'teacher' ? ['market','news','classroom'] : ['market','portfolio','news','bank'];
   const labels = {market:'市場',portfolio:'持股',news:'消息',bank:'銀行',classroom:'課堂'};
   $('#nav').innerHTML = entries.map(key => {
     const active = key === 'news' ? infoViews.includes(view) : view === key;
     return `<button class="nav-button ${active ? 'active' : ''}" data-view="${key}" ${active ? 'aria-current="page"' : ''}>${icon(viewMeta[key][3])}<span>${labels[key]}</span></button>`;
-  }).join('') + `<button class="nav-button ${['journal','classroom'].includes(view) && !entries.includes(view) ? 'active' : ''}" data-action="more">${icon('grid')}<span>更多</span></button>`;
+  }).join('') + `<button class="nav-button ${['journal','classroom','competition'].includes(view) && !entries.includes(view) ? 'active' : ''}" data-action="more">${icon('grid')}<span>更多</span></button>`;
 }
 function informationTabs() {
   const tabs = [['news','公開新聞'],['reports','公司財報'],['intel','小道消息']];
@@ -141,6 +184,7 @@ function render() {
   if (view !== 'portfolio') equityInspection = null;
   const meta = viewMeta[view];
   renderNav(); renderIntro();
+  $('.brand-text small').textContent = !classroom.active && state.competition ? '60 天單人競賽' : '60 天投資挑戰';
   $('#breadcrumb').textContent = meta[0]; $('#page-title').textContent = view === 'classroom' && classroom.role === 'teacher' ? '主辦模式' : meta[0];
   const compactHeading = view === 'market';
   $('.page-heading').classList.toggle('is-compact', compactHeading);
@@ -150,7 +194,7 @@ function render() {
   $('#auto-button').disabled = state.finished;
   updateClockUI();
   renderStats(); $('#stats').hidden = view !== 'portfolio' || classroom.role === 'teacher'; updateSaveStatus(); updateClassBanner();
-  $('#content').innerHTML = (infoViews.includes(view) ? informationTabs() : '') + ({ market: renderMarket, portfolio: renderPortfolio, bank: renderBank, news: renderNews, reports: () => renderReports(state, STOCKS, reportCompany), intel: () => '<p class="rumor-note">傳聞可以當線索，等公開消息再查證。</p>' + renderIntel(), journal: renderJournal, classroom: () => renderClassroom(classroom, selectedStudent) })[view]();
+  $('#content').innerHTML = (infoViews.includes(view) ? informationTabs() : '') + ({ market: renderMarket, portfolio: renderPortfolio, bank: renderBank, news: renderNews, reports: () => renderReports(state, STOCKS, reportCompany), intel: () => '<p class="rumor-note">傳聞可以當線索，等公開消息再查證。</p>' + renderIntel(), journal: renderJournal, competition: renderCompetition, classroom: () => renderClassroom(classroom, selectedStudent) })[view]();
   if (view === 'market') {
     setMarketPane(marketPane);
     bindCandleInspection();
@@ -527,8 +571,31 @@ function renderNews() {
     <section class="edition-list" aria-label="其他公開新聞">${items.filter(n => n !== lead).map(n => `<div class="edition-story">${newsItem(n)}<p class="edition-deck">${n.body.split('。')[0]}。</p></div>`).join('')}</section>
   </div>`;
 }
+function renderCompetition() {
+  const standings = competitionStandings(state, totalAssets);
+  const day = state.finished ? '最終排名' : state.day ? `截至第 ${state.day} 交易日` : '準備日';
+  return `<section class="panel">
+    <div class="panel-header"><h2>競賽排名</h2><small>${day}</small></div>
+    <div class="table-container"><table class="competition-table">
+      <thead><tr><th scope="col">名次</th><th scope="col">參賽者</th><th scope="col" class="right">總資產</th><th scope="col" class="right">報酬率</th></tr></thead>
+      <tbody>${standings.map(row => `<tr${row.isPlayer ? ' class="competition-player"' : ''}>
+        <td>${standings.findIndex(entry => entry.assets === row.assets) + 1}</td>
+        <th scope="row">${esc(row.name)}${row.strategy ? `<small>${esc(row.strategy)}</small>` : ''}</th>
+        <td class="right">$${money(row.assets, 2)}</td><td class="right ${signClass(row.returnRate)}">${percent(row.returnRate)}</td>
+      </tr>`).join('')}</tbody>
+    </table></div>
+    <div class="panel-body form-actions">
+      <button class="button primary" data-view="market">前往市場</button>
+      <button class="button secondary" data-action="competition-leave">返回一般單人</button>
+    </div>
+  </section>
+  <section class="panel"><div class="panel-header"><h2>對手最近操作</h2></div><div class="panel-body">
+    ${standings.filter(row => !row.isPlayer).map(row => `<div class="allocation-row"><strong>${esc(row.name)}</strong><span>${esc(row.lastAction)}</span></div>`).join('')}
+  </div></section>`;
+}
 function renderIntel() {
-  return `<div class="stack"><section class="panel rumor-progress"><div class="progress-meta"><span>小道消息</span><span>${state.clues.length} / 5</span></div><div class="progress-track"><span style="width:${state.clues.length / 5 * 100}%"></span></div></section><div class="wide-layout"><section class="panel"><div class="panel-header"><h2>已取得消息</h2></div><div class="panel-body">${state.clues.length ? [...state.clues].reverse().map(found => { const c = CLUES[found.key], outcome = clueOutcome(state, found.key); return `<article class="clue-card"><div class="clue-top"><span>第 ${found.foundDay} 日取得</span><b class="badge ${outcome}">${outcome === 'pending' ? '待驗證' : outcome === 'confirmed' ? '方向應驗' : '消息落空'}</b></div><h3>${c.title}</h3><p>${c.text}</p><div class="clue-bottom"><span>${c.stock} · 第 ${c.target} 日</span><span>${found.foundDay >= c.target ? '取得時已過事件日' : outcome === 'pending' ? '未經證實' : '可與公開新聞核對'}</span></div></article>`; }).join('') : '<div class="empty-state">尚未取得消息。</div>'}</div></section><div class="stack"><section class="panel"><div class="panel-header"><h2>消息代碼</h2></div><div class="panel-body"><form id="clue-form" class="clue-input"><input id="clue-code" placeholder="輸入代碼" aria-label="線索代碼" autocomplete="off" maxlength="40" required><button class="button primary" ${state.finished ? 'disabled' : ''}>確認</button></form></div></section><section class="panel"><div class="panel-header"><h2>街角咖啡廳</h2><span class="rate-badge">$3,000</span></div><div class="panel-body"><button class="button secondary" data-action="coffee" ${state.finished || state.clues.some(c => c.key === 'paid') ? 'disabled' : ''}>${state.clues.some(c => c.key === 'paid') ? '已取得消息' : '購買消息'}</button><p class="muted-copy">匿名耳語，每局一次。</p></div></section></div></div></div>`;
+  const { clues } = scenarioFor(state);
+  return `<div class="stack"><section class="panel rumor-progress"><div class="progress-meta"><span>小道消息</span><span>${state.clues.length} / 5</span></div><div class="progress-track"><span style="width:${state.clues.length / 5 * 100}%"></span></div></section><div class="wide-layout"><section class="panel"><div class="panel-header"><h2>已取得消息</h2></div><div class="panel-body">${state.clues.length ? [...state.clues].reverse().map(found => { const c = clues[found.key], outcome = clueOutcome(state, found.key); return `<article class="clue-card"><div class="clue-top"><span>第 ${found.foundDay} 日取得</span><b class="badge ${outcome}">${outcome === 'pending' ? '待驗證' : outcome === 'confirmed' ? '方向應驗' : '消息落空'}</b></div><h3>${c.title}</h3><p>${c.text}</p><div class="clue-bottom"><span>${c.stock} · 第 ${c.target} 日</span><span>${found.foundDay >= c.target ? '取得時已過事件日' : outcome === 'pending' ? '未經證實' : '可與公開新聞核對'}</span></div></article>`; }).join('') : '<div class="empty-state">尚未取得消息。</div>'}</div></section><div class="stack"><section class="panel"><div class="panel-header"><h2>消息代碼</h2></div><div class="panel-body"><form id="clue-form" class="clue-input"><input id="clue-code" placeholder="輸入代碼" aria-label="線索代碼" autocomplete="off" maxlength="40" required><button class="button primary" ${state.finished ? 'disabled' : ''}>確認</button></form></div></section><section class="panel"><div class="panel-header"><h2>街角咖啡廳</h2><span class="rate-badge">$3,000</span></div><div class="panel-body"><button class="button secondary" data-action="coffee" ${state.finished || state.clues.some(c => c.key === 'paid') ? 'disabled' : ''}>${state.clues.some(c => c.key === 'paid') ? '已取得消息' : '購買消息'}</button><p class="muted-copy">匿名耳語，每局一次。</p></div></section></div></div></div>`;
 }
 function renderJournal() {
   const items = state.journal.filter(j => journalFilter === 'all' || (journalFilter === 'trade' ? ['buy', 'sell'].includes(j.type) : journalFilter === 'bank' ? ['bank', 'interest'].includes(j.type) : ['intel', 'news'].includes(j.type)));
@@ -578,8 +645,8 @@ function showOrder() {
 }
 function quoteRow(label, val) { return `<div class="cost-row"><span>${label}</span><strong>${val}</strong></div>`; }
 function showMonth() { openModal(`第 ${state.day / 20} 月結算`, `<div class="modal-copy">本月已結束，利息及到期定存已入帳。可調整配置後繼續。</div><div class="result-grid"><div><span>目前總資產</span><strong>$${money(totalAssets(state))}</strong></div><div><span>累計報酬</span><strong class="${signClass(totalAssets(state) - INITIAL_CASH)}">${percent((totalAssets(state) / INITIAL_CASH - 1) * 100)}</strong></div></div>`, '<button class="button secondary" data-action="portfolio">查看投資組合</button><button class="button primary" data-action="close">繼續挑戰</button>'); }
-function showResult() { const returns = (totalAssets(state) / INITIAL_CASH - 1) * 100; openModal('挑戰結算', `<div class="modal-copy">60 個交易日已完成，以下依期末持股市值結算。</div><div class="result-label">期末總資產</div><div class="result-number">$${money(totalAssets(state))}</div><div class="result-grid"><div><span>挑戰報酬率</span><strong class="${signClass(returns)}">${percent(returns)}</strong></div><div><span>同期未來 50 ETF</span><strong>${percent(benchmark(state))}</strong></div><div><span>最大資產回落</span><strong>${money(state.maxDrawdown, 2)}%</strong></div><div><span>發現的秘密</span><strong>${state.clues.length} / 5</strong></div></div><p class="muted-copy">持股以第 60 日市價計入資產，未扣除尚未發生的賣出費稅。交易共 ${state.trades} 筆，費稅 $${money(state.fees)}，銀行利息 $${money(state.interest, 2)}。</p>`, '<button class="button secondary" data-action="portfolio">查看投資組合</button><button class="button primary" data-action="export">匯出紀錄</button>'); }
-async function foundClue(key) { try { let clue; if (classroom.active) { await classroom.action({ type:'clue', key, expectedDay:state.day }); clue = CLUES[key]; } else clue = unlock(state, key); save(); render(); openModal('已取得消息', `<div class="modal-copy"><h3>${clue.title}</h3><p>${clue.text}</p></div>`, '<button class="button primary" data-action="intel">查看消息</button>'); } catch(e) { notify(e.message, true); } }
+function showResult() { const returns = (totalAssets(state) / INITIAL_CASH - 1) * 100; const standings = competitionStandings(state, totalAssets); const player = standings.find(row => row.isPlayer); const rank = player ? standings.findIndex(row => row.assets === player.assets) + 1 : null; openModal('挑戰結算', `<div class="modal-copy">60 個交易日已完成，以下依期末持股市值結算。${rank ? `你的總資產排名第 ${rank} 名，共 4 人。` : ''}</div><div class="result-label">期末總資產</div><div class="result-number">$${money(totalAssets(state))}</div><div class="result-grid"><div><span>挑戰報酬率</span><strong class="${signClass(returns)}">${percent(returns)}</strong></div><div><span>同期未來 50 ETF</span><strong>${percent(benchmark(state))}</strong></div><div><span>最大資產回落</span><strong>${money(state.maxDrawdown, 2)}%</strong></div><div><span>發現的秘密</span><strong>${state.clues.length} / 5</strong></div></div><p class="muted-copy">持股以第 60 日市價計入資產，未扣除尚未發生的賣出費稅。交易共 ${state.trades} 筆，費稅 $${money(state.fees)}，銀行利息 $${money(state.interest, 2)}。</p>`, `<button class="button secondary" data-action="portfolio">查看投資組合</button>${rank ? '<button class="button secondary" data-view="competition">查看競賽排名</button>' : ''}<button class="button primary" data-action="export">匯出紀錄</button>`); }
+async function foundClue(key) { try { let clue; if (classroom.active) { const payload = await classroom.action({ type:'clue', key, expectedDay:state.day }); clue = scenarioFor(payload.game).clues[key]; } else clue = unlock(state, key); save(); render(); openModal('已取得消息', `<div class="modal-copy"><h3>${clue.title}</h3><p>${clue.text}</p></div>`, '<button class="button primary" data-action="intel">查看消息</button>'); } catch(e) { notify(e.message, true); } }
 function countSecret(which) { const now = Date.now(); if (which === 'logo') { logoClicks = [...logoClicks.filter(t => now - t < 4500), now]; if (logoClicks.length >= 5) { logoClicks = []; foundClue('logo'); } } else { clockClicks = [...clockClicks.filter(t => now - t < 3000), now]; if (clockClicks.length >= 3) { clockClicks = []; foundClue('clock'); } } }
 function secretKey(key) { const seq = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'b', 'a']; konami.push(key.length === 1 ? key.toLowerCase() : key); konami = konami.slice(-seq.length); if (konami.join(',') === seq.join(',')) { konami = []; foundClue('konami'); } }
 function exportJournal() {
@@ -632,7 +699,15 @@ document.addEventListener('click', async e => {
     case 'guide': showGuide(); break;
     case 'skip-intro': finishIntro(); break;
     case 'restart-intro': $('#modal').close(); introStep = 0; marketPane = 'quotes'; setView('market'); break;
-    case 'more': openModal('更多', `<div class="more-links"><button class="button secondary" data-view="classroom">課堂</button>${classroom.role === 'teacher' ? '' : '<button class="button secondary" data-view="journal">投資紀錄</button><button class="button secondary" data-action="restart-intro">新手引導</button>'}<button class="button secondary" data-action="guide">遊戲指南</button>${classroom.active ? '' : '<button class="button secondary" data-action="reset">開啟新的一局</button>'}</div>`); break;
+    case 'competition-open':
+      if (classroom.active) break;
+      if (state.competition) { $('#modal').close(); setView('competition'); break; }
+      if (savedGames.competition) { loadSoloGame('competition', { destination: 'competition' }); break; }
+      openModal('單人競賽', '<div class="modal-copy">和趨勢交易員、價值投資員、波段交易員比賽。每位參賽者都有 100 萬元，60 個交易日後依總資產排名。一般單人進度會另外保留。</div>', '<button class="button secondary" data-action="close">取消</button><button class="button primary" data-action="competition-start">開始競賽</button>');
+      break;
+    case 'competition-start': loadSoloGame('competition', { destination: 'competition' }); break;
+    case 'competition-leave': loadSoloGame('regular'); break;
+    case 'more': openModal('更多', `<div class="more-links"><button class="button secondary" data-view="classroom">課堂</button>${classroom.role === 'teacher' ? '' : '<button class="button secondary" data-view="journal">投資紀錄</button><button class="button secondary" data-action="restart-intro">新手引導</button>'}<button class="button secondary" data-action="guide">遊戲指南</button>${classroom.active ? '' : `<button class="button secondary" data-action="competition-open">${state.competition ? '競賽排名' : savedGames.competition ? '繼續單人競賽' : '單人競賽'}</button><button class="button secondary" data-action="reset">${state.competition ? '開啟新一局競賽' : '開啟新的一局'}</button>`}</div>`); break;
     case 'close': $('#modal').close(); pendingOrder = null; break;
     case 'next': pause(); nextDay(); break;
     case 'auto': if (classroom.active) break; if (tradingClock.running) pause(); else if (!state.finished) tradingClock.start(); break;
@@ -647,7 +722,7 @@ document.addEventListener('click', async e => {
     case 'result': showResult(); break;
     case 'export': exportJournal(); break;
     case 'reset': if (classroom.active) { notify('課堂紀錄由老師管理；可在課堂頁返回單人模式。'); break; } openModal('準備迎接新的市場？', '<div class="modal-copy">目前這局的進度將被取代，新的一局會重新給你 $1,000,000 與不同的價格波動。你可以先到投資紀錄匯出這次的決策。</div>', '<button class="button secondary" data-action="close">保留這一局</button><button class="button primary" data-action="confirm-reset">開始新的一局</button>'); break;
-    case 'confirm-reset': if(classroom.active) break; pause(); tradingClock.reset(); state = createGame(); view = 'market'; selected = '2801'; side = 'buy'; orderQty = 1000; query = ''; sector = 'all'; watchOnly = false; logoClicks = []; clockClicks = []; konami = []; $('#modal').close(); save(); render(); notify('已建立新的一局。'); break;
+    case 'confirm-reset': if (classroom.active) break; loadSoloGame(soloMode, { restart: true }); notify('已建立新的一局。'); break;
   }
 });
 document.addEventListener('pointerdown', event => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { localDatabase } from '../scripts/local-database.mjs';
 import { ClassroomStore } from '../worker/store.js';
 import { ClassroomService, handleClassroomRequest } from '../worker/classroom.js';
-import { news, totalAssets } from '../dist/engine.js';
+import { news, scenarioFor, totalAssets } from '../dist/engine.js';
 function fixture(t) { const db = localDatabase(); t.after(() => db.close()); let now = 100000; const service = new ClassroomService(new ClassroomStore(db), () => now); return { db, service, setTime: v => now = v, advance: ms => now += ms }; }
 const command = (command, day) => ({ command, expectedDay: day, requestId: crypto.randomUUID() });
 const student = name => ({ name, id: crypto.randomUUID(), secret: [...crypto.getRandomValues(new Uint8Array(32))].map(n => n.toString(16).padStart(2, '0')).join('') });
@@ -68,13 +68,18 @@ test('teacher roster catches up offline students, holdings, interest, assets and
   assert.equal(sa.holdings[0].qty, 100); assert.equal(sa.holdings[0].price, dashboard.game.market['2801'].price); assert.equal(sb.cash, 1000400); assert.equal(sb.totalAssets, 1000400);
   const p = await f.service.player(r.code, a.id, a.secret); assert.equal(sa.totalAssets, totalAssets(p.game)); assert.ok(Math.abs(sa.returnPercent - (sa.totalAssets / 1000000 - 1) * 100) < 1e-10);
 });
-test('one news release per day is shared by teacher and offline students, with no early publication', async t => {
+test('scheduled releases are shared by teacher and offline students and are only recorded once', async t => {
   const f = fixture(t), r = await f.service.create('teacher', '測試班'), a = student('01'); await f.service.join(r.code, a); await f.service.control(r.code, 'teacher', command('start', 0));
   for (let d = 0; d < 4; d++) await f.service.control(r.code, 'teacher', command('next', d));
   assert.ok(!news((await f.service.player(r.code, a.id, a.secret)).game).some(n => n.day === 5));
   const next = command('next', 4); await f.service.control(r.code, 'teacher', next); await f.service.control(r.code, 'teacher', next);
   const teacher = await f.service.teacher(r.code, 'teacher'), player = await f.service.player(r.code, a.id, a.secret);
-  assert.equal(teacher.room.day, 5); assert.deepEqual(news(teacher.game), news(player.game)); assert.equal(player.game.journal.filter(j => j.type === 'news').length, 1);
+  const { events, financialEvents } = scenarioFor(r.game);
+  const published = [...events, ...financialEvents].filter(event => event.day <= 5);
+  assert.equal(teacher.room.day, 5);
+  assert.deepEqual(news(teacher.game), news(player.game));
+  assert.equal(player.game.journal.filter(j => j.type === 'news').length, published.length);
+  for (const event of published) assert.equal(player.game.journal.filter(j => j.type === 'news' && j.title === event.title).length, 1);
 });
 test('API blocks cross-origin writes and never gives a student access to the roster', async t => {
   const f = fixture(t), r = await f.service.create('teacher', '測試班');

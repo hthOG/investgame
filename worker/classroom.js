@@ -1,4 +1,4 @@
-import { createGame, advanceDay, trade, bank, cancelDeposit, unlock, totalAssets, STOCKS, INITIAL_CASH } from '../dist/engine.js';
+import { createGame, advanceDay, trade, bank, cancelDeposit, unlock, totalAssets, publicScenarioFor, STOCKS, INITIAL_CASH } from '../dist/engine.js';
 import { DAY_DURATION_MS } from '../dist/clock.js';
 import { ClassroomStore } from './store.js';
 
@@ -13,7 +13,14 @@ function name(value, length = 30) { const text = typeof value === 'string' ? val
 export async function tokenHash(value) { const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)); return [...new Uint8Array(bytes)].map(v => v.toString(16).padStart(2, '0')).join(''); }
 async function requestOwner(request) { const key = request.headers.get('x-room-host-key'); return { id: /^[0-9a-f]{64}$/.test(key || '') ? `host:${await tokenHash(key)}` : null, legacyId: uid(request) }; }
 function newCode() { const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; return [...crypto.getRandomValues(new Uint8Array(6))].map(v => alphabet[v % alphabet.length]).join(''); }
-function visibleGame(game) { const copy = structuredClone(game); delete copy.seed; delete copy.rng; Object.values(copy.market).forEach(m => delete m.technical); return copy; }
+function visibleGame(game) {
+  const copy = structuredClone(game);
+  delete copy.seed;
+  delete copy.rng;
+  Object.values(copy.market).forEach(m => delete m.technical);
+  copy.scenarioView = publicScenarioFor(game);
+  return copy;
+}
 export function publicRoom(room, now) { return { code: room.code, name: room.name, day: room.game.day, status: room.status, nextAt: room.nextAt, remainingMs: room.remainingMs, durationMs: DAY_DURATION_MS, revision: room.revision, serverNow: now }; }
 export function studentSummary(member, now) {
   const s = member.game, assets = totalAssets(s);
@@ -88,9 +95,9 @@ export class ClassroomService {
     if (!uuid(input.id) || !/^[0-9a-f]{64}$/.test(input.secret || '')) fail('加入憑證無效。');
     const hash = await tokenHash(input.secret), existing = await this.store.member(code, input.id);
     if (existing) { if (existing.tokenHash !== hash) fail('加入憑證不符。', 403); return existing; }
-    const now = this.now(), game = createGame(room.seed);
-    game.financialsFrom = room.game.financialsFrom ?? room.game.day + 1;
-    while (game.day < room.game.day) advanceDay(game);
+    // The room has no trades or deposits. Its market and journal are the
+    // exact starting snapshot for students who join after trading begins.
+    const now = this.now(), game = structuredClone(room.game);
     const member = { id: input.id, code, name: name(input.name), tokenHash: hash, game, joinDay: room.game.day, joinedAt: now, lastSeen: now, actions: [], revision: 0 };
     try { if (!await this.store.insertMember(member)) fail('班級已達 100 人上限。', 409); }
     catch (e) { if (e instanceof ClassroomError) throw e; const duplicate = await this.store.member(code, input.id); if (duplicate?.tokenHash === hash) return duplicate; if (String(e.message).includes('UNIQUE')) fail('這個座號／暱稱已使用，請換一個。', 409); throw e; }

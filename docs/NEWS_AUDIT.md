@@ -1,5 +1,7 @@
 # 新聞時程與影響驗證
 
+下列固定日程適用於舊版存檔。新版新局的日程、方向與衝擊由種子決定，逐日驗證見 `tests/scenario-integration.test.mjs`。
+
 驗證版本：加入教師模式的版本。測試來源：`tests/news.test.mjs`、`tests/classroom.test.mjs`。
 
 | 交易日 | 標的 | 事件 | 額外價格衝擊 |

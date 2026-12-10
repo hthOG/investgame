@@ -31,11 +31,55 @@ export const REPORTS = Object.fromEntries(scenarios.map(([id, day, shares, expec
   return [id, { id, day, previous, current, expectedEps, surprise, change, result, note }];
 }));
 
-export function reportEvents(stocks) {
-  return stocks.filter(stock => REPORTS[stock.id]).map(stock => {
-    const report = REPORTS[stock.id];
+export function reportEvents(stocks, reports = REPORTS) {
+  return stocks.filter(stock => reports[stock.id]).map(stock => {
+    const report = reports[stock.id];
     return { id: stock.id, day: report.day, change: report.change, category: '財報公告', report: true,
       title: `${stock.name}公布本季財報，EPS ${report.current.eps.toFixed(2)} 元`,
       body: `上季 EPS 為 ${report.previous.eps.toFixed(2)} 元。公告後的市場解讀顯示，本季 EPS ${report.result}（公告前模擬法人共識 ${report.expectedEps.toFixed(2)} 元）。${report.note}` };
   });
+}
+
+const operatingNotes = {
+  '2801': ['認證後出貨增加。長期訂單仍須依交付進度認列。', '認證時程延後，部分出貨遞延。仍需等客戶確認新的交期。'],
+  '2802': ['資料中心需求加快，雲端服務營運改善。', '客戶延後建置，軟體及雲端服務收入受影響。'],
+  '2803': ['光通訊訂單開始交付，後續仍要觀察擴產進度。', '主要客戶縮減光通訊採購，產能利用率承壓。'],
+  '2804': ['來客增加帶動同店銷售，仍須追蹤新店的營運表現。', '同店銷售轉弱，公司正檢討低效益門市。'],
+  '2805': ['門市來客增加，帶動餐飲收入與營業利益。', '門市來客減少，固定成本放大了營收下滑的影響。'],
+  '2806': ['運價回升帶動航線收入，仍須留意燃料與營運成本。', '運價走低壓縮航線收入，船隊支出仍待觀察。'],
+  '2807': ['信用減損準備提列減少，營業利益改善。金控收入採淨收益口徑。', '信用減損準備提列增加，營業利益下滑。金控收入採淨收益口徑。'],
+  '2808': ['試驗按計畫推進，營業利益較上季改善。後續仍須完成審查。', '試驗延期拉長支出期程，營業利益與營業現金流轉弱。'],
+};
+
+// Generate each statement from its previous quarter so its arithmetic remains
+// consistent even when the business environment changes between games.
+export function scenarioReports(profiles, days, random) {
+  const round = value => Math.round(value);
+  return Object.fromEntries(scenarios.map(([id, , shares, , previous]) => {
+    const direction = profiles[id];
+    const scale = .92 + random() * .16;
+    const last = quarter(shares, previous.map(value => round(value * scale)));
+    const growth = direction * (.04 + random() * .065);
+    const revenue = round(last.revenue * (1 + growth));
+    const costs = round(last.costs * (1 + growth * .65));
+    const expenses = round(last.expenses * (1 - direction * (.005 + random() * .02)));
+    const other = round(last.other * (1 + (random() - .5) * .2));
+    const tax = Math.max(0, round((revenue - costs - expenses + other) * .18));
+    const assets = round(last.assets * (1 + direction * (.005 + random() * .02)));
+    const liabilities = Math.min(assets - 1, round(last.liabilities * (1 - direction * (.002 + random() * .008))));
+    const cash = Math.min(assets, Math.max(0, round(last.cash * (1 + direction * (.015 + random() * .04)))));
+    const operatingCash = round(last.operatingCash + direction * Math.max(20, Math.abs(last.operatingCash) * (.1 + random() * .2)));
+    const capex = Math.max(0, round(last.capex * (.9 + random() * .2)));
+    const current = quarter(shares, [revenue, costs, expenses, other, tax, assets, liabilities, cash, operatingCash, capex]);
+    // Analysts can be overly optimistic or pessimistic irrespective of whether
+    // the underlying business improved. The pre-release consensus stays private.
+    const forecast = random(), size = random();
+    const surpriseRate = forecast < .4 ? .09 + size * .13 : forecast < .8 ? -.09 - size * .13 : (size - .5) * .04;
+    const expectedEps = Math.round((current.eps - Math.max(Math.abs(current.eps), .3) * surpriseRate) * 100) / 100;
+    const surprise = (current.eps - expectedEps) / Math.max(Math.abs(expectedEps), .25);
+    const change = Math.abs(surprise) < .05 ? 0 : Math.max(-.085, Math.min(.085, surprise * .35));
+    const result = change > 0 ? '優於預期' : change < 0 ? '低於預期' : '大致符合預期';
+    const note = operatingNotes[id][direction > 0 ? 0 : 1];
+    return [id, { id, day: days[id], previous: last, current, expectedEps, surprise, change, result, note }];
+  }));
 }
