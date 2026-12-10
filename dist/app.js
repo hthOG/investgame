@@ -47,6 +47,7 @@ let soloGame = state, selectedStudent = '', activeClassKey = '';
 const classroom = new ClassroomClient({ onUpdate: applyClassroom, onStatus: classroomStatus });
 let reportCompany = '2801', marketPane = 'quotes', introStep = -1;
 let chartInspection = null;
+let equityObserver;
 try { if (!restored && !classroom.active && !localStorage.getItem('future-exchange-intro-v1')) introStep = 0; } catch { /* Optional UI preference. */ }
 const infoViews = ['news', 'reports', 'intel'];
 const mobileMarket = window.matchMedia('(max-width: 760px)');
@@ -121,9 +122,21 @@ function drawSpark(values, positive = true, width = 100, height = 35) { const mi
 function renderStats() {
   const assets = totalAssets(state), profit = assets - INITIAL_CASH;
   const deposits = state.savings + state.deposits.reduce((sum, item) => sum + item.amount, 0);
-  $('#stats').innerHTML = `<article class="asset-lead"><div><span>總資產</span><strong>$${money(assets)}</strong><p>比起始資金 <b class="${signClass(profit)}">${profit >= 0 ? '+' : '−'}$${money(Math.abs(profit))}（${percent(profit / INITIAL_CASH * 100)}）</b></p></div><dl><div><dt>現金</dt><dd>$${money(state.cash)}</dd></div><div><dt>持股</dt><dd>$${money(stockValue(state))}</dd></div><div><dt>存款</dt><dd>$${money(deposits)}</dd></div></dl></article>`;
+  $('#stats').innerHTML = `<article class="asset-lead">
+    <div class="asset-balance">
+      <span>總資產</span><strong><span class="asset-currency">$</span>${money(assets)}</strong>
+      <p>比起始資金 <b class="${signClass(profit)}">${profit > 0 ? '+' : profit < 0 ? '−' : ''}$${money(Math.abs(profit))}（${profit === 0 ? '0.00%' : percent(profit / INITIAL_CASH * 100)}）</b></p>
+    </div>
+    <dl>
+      <div><dt>現金</dt><dd>$${money(state.cash)}</dd></div>
+      <div><dt>持股</dt><dd>$${money(stockValue(state))}</dd></div>
+      <div><dt>存款</dt><dd>$${money(deposits)}</dd></div>
+    </dl>
+  </article>`;
 }
 function render() {
+  equityObserver?.disconnect();
+  equityObserver = undefined;
   const meta = viewMeta[view];
   renderNav(); renderIntro();
   $('#breadcrumb').textContent = meta[0]; $('#page-title').textContent = view === 'classroom' && classroom.role === 'teacher' ? '主辦模式' : meta[0];
@@ -142,6 +155,7 @@ function render() {
     renderTable();
     updateQuote();
   }
+  if (view === 'portfolio') mountEquityChart();
 }
 function chartSvg() {
   const full = state.market[selected].history, history = full.slice(-range), offset = full.length - history.length;
@@ -345,14 +359,53 @@ function newsItem(n, links = true) {
   return `<article class="news-item"><div class="news-meta"><span>${n.day ? `第 ${n.day} 日` : '準備日'}</span><span>${n.category}</span></div>
     <details><summary>${n.title}</summary><p>${n.body}</p>${links ? `<div class="form-actions">${n.report ? `<button class="text-button guide-link" data-report="${n.id}">查看財報</button>` : ''}${n.id ? `<button class="text-button guide-link" data-select="${n.id}">查看相關標的</button>` : ''}</div>` : ''}</details></article>`;
 }
-function equityChart() {
-  const values = state.equity, w = 660, h = 240, pad = 30, lo = Math.min(...values, INITIAL_CASH) * .99, hi = Math.max(...values, INITIAL_CASH) * 1.01;
-  const y = v => h - pad - (v - lo) / (hi - lo) * (h - 2 * pad), x = i => pad + i / 60 * (w - pad * 2);
-  let svg = `<svg viewBox="0 0 ${w} ${h}" class="price-chart" role="img" aria-label="總資產走勢：起始 100 萬元，目前 ${money(totalAssets(state))} 元。"><defs><linearGradient id="equityFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#275c48" stop-opacity=".16"/><stop offset="1" stop-color="#275c48" stop-opacity="0"/></linearGradient></defs>`;
-  for (let i = 0; i < 4; i++) { const yy = pad + i / 3 * (h - 2 * pad); svg += `<path d="M${pad} ${yy}H${w - pad}" stroke="#d8ddd5" stroke-dasharray="3 5"/><text x="${pad}" y="${yy - 7}" fill="#58655d" font-size="10">${money((hi - i / 3 * (hi - lo)) / 10000, 1)} 萬</text>`; }
-  const points = values.map((v, i) => `${x(i)},${y(v)}`); svg += `<path d="M${x(0)} ${h - pad}L${points.join(' L')}L${x(values.length - 1)} ${h - pad}Z" fill="url(#equityFill)"/><polyline points="${points.join(' ')}" fill="none" stroke="#275c48" stroke-width="2.5" stroke-linejoin="round"/><circle cx="${x(values.length - 1)}" cy="${y(values.at(-1))}" r="4" fill="#275c48"/>`;
-  [0, 20, 40, 60].forEach(d => svg += `<text x="${x(d)}" y="${h - 5}" text-anchor="middle" fill="#58655d" font-size="10">${d ? `第 ${d} 日` : '準備日'}</text>`);
-  return svg + '</svg>';
+function equityChart(width) {
+  const values = state.equity, last = values.length - 1;
+  const height = width < 560 ? 206 : 252;
+  const smallest = Math.min(...values, INITIAL_CASH), largest = Math.max(...values, INITIAL_CASH);
+  const padding = Math.max((largest - smallest) * .08, 500);
+  const target = (largest - smallest + 2 * padding) / 4;
+  const order = 10 ** Math.floor(Math.log10(target));
+  const step = [1, 2, 2.5, 5, 10].find(factor => factor * order >= target) * order;
+  const lower = Math.max(0, Math.floor((smallest - padding) / step) * step);
+  const upper = Math.ceil((largest + padding) / step) * step;
+  const ticks = Array.from({ length: Math.round((upper - lower) / step) + 1 }, (_, i) => lower + i * step);
+  const decimals = step >= 10000 && step % 10000 === 0 ? 0 : step >= 1000 && step % 1000 === 0 ? 1 : step >= 100 && step % 100 === 0 ? 2 : 3;
+  const formatAxis = value => money(value / 10000, decimals);
+  const left = Math.max(52, Math.max(...ticks.map(tick => formatAxis(tick).length)) * 8 + 12);
+  const right = width - 24, top = 25, bottom = height - 30;
+  const x = day => left + day / Math.max(last, 1) * (right - left);
+  const y = value => bottom - (value - lower) / (upper - lower) * (bottom - top);
+  const axes = ticks.map(tick => {
+    const yy = y(tick);
+    return `<line class="equity-grid" x1="${left}" x2="${right}" y1="${yy}" y2="${yy}"/><text x="${left - 9}" y="${yy}" text-anchor="end" dominant-baseline="middle">${formatAxis(tick)}</text>`;
+  });
+  const tickCount = Math.min(last + 1, Math.max(2, Math.min(8, Math.floor((right - left) / 65) + 1)));
+  const dayTicks = Array.from({ length: tickCount }, (_, i) => Math.round(i / Math.max(tickCount - 1, 1) * last));
+  const points = values.map((value, day) => `${x(day)},${y(value)}`).join(' ');
+  return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="準備日至第 ${last} 交易日的總資產，最新 ${money(values.at(-1))} 元">
+    <text x="${left}" y="12">總資產（萬元）</text>
+    ${axes.join('')}
+    <path class="equity-axes" d="M${left} ${top}V${bottom}H${right}"/>
+    ${dayTicks.map(day => `<text x="${x(day)}" y="${bottom + 23}" text-anchor="middle">${day === 0 ? '準備日' : `第 ${day} 日`}</text>`).join('')}
+    <polyline class="equity-line" points="${points}"/>
+    ${last <= 10 ? values.map((value, day) => `<circle class="equity-dot" cx="${x(day)}" cy="${y(value)}" r="${day === last ? 4 : 2.5}"/>`).join('') : `<circle class="equity-dot" cx="${x(last)}" cy="${y(values.at(-1))}" r="4"/>`}
+  </svg>`;
+}
+function mountEquityChart() {
+  const container = $('.equity-plot');
+  if (!container) return;
+  let lastWidth = 0;
+  const update = () => {
+    const width = container.clientWidth;
+    if (width > 0 && width !== lastWidth) {
+      lastWidth = width;
+      container.innerHTML = equityChart(width);
+    }
+  };
+  update();
+  equityObserver = new ResizeObserver(update);
+  equityObserver.observe(container);
 }
 function allocation() {
   const total = totalAssets(state), fixed = state.deposits.reduce((a, d) => a + d.amount, 0), parts = [{ name: '股票與 ETF', amount: stockValue(state), color: '#275c48' }, { name: '可用現金', amount: state.cash, color: '#93b8cd' }, { name: '活期存款', amount: state.savings, color: '#cfb6ed' }, { name: '定期存款', amount: fixed, color: '#ddb987' }];
@@ -360,20 +413,24 @@ function allocation() {
 }
 function renderPortfolio() {
   const holdings = STOCKS.filter(st => state.holdings[st.id]), returns = (totalAssets(state) / INITIAL_CASH - 1) * 100;
-  return `${state.finished ? `<div class="scorecard"><h2>${returns > benchmark(state) ? '本局報酬高於比較基準' : '本局報酬未超過比較基準'}</h2><p>挑戰報酬 ${percent(returns)}，同期未來 50 ETF ${percent(benchmark(state))}。回顧消息判讀、交易成本與資產配置，準備你的下一次出發。</p><button class="text-button guide-link" data-action="result">結算明細</button></div>` : ''}<div class="wide-layout portfolio-layout"><div class="stack"><section class="panel"><div class="panel-header"><h2>資產走勢</h2><small>準備日至第 ${state.day} 交易日</small></div><div class="panel-body history-chart">${state.day || state.trades || state.equity[0] !== INITIAL_CASH ? equityChart() : '<div class="equity-start"><strong>起點 $1,000,000</strong><p>開始交易後，這裡會記錄你的資產變化。</p></div>'}</div></section><section class="panel"><div class="panel-header"><h2>我的持股</h2><small>成本包含買進手續費</small></div>${holdings.length ? `<div class="table-container"><table><thead><tr><th>標的</th><th class="right">股數</th><th class="right">均價 / 現價</th><th class="right">未實現損益</th><th></th></tr></thead><tbody>${holdings.map(st => { const h = state.holdings[st.id], val = h.qty * state.market[st.id].price, profit = val - h.cost; return `<tr><td><div class="stock-cell">${stockSymbol(st)}<span><strong>${st.name}</strong><small>${st.id}</small></span></div></td><td class="right">${money(h.qty)}</td><td class="right">${money(h.cost / h.qty, 2)}<br><small class="neutral">${money(state.market[st.id].price, 2)}</small></td><td class="right ${signClass(profit)}">${profit >= 0 ? '+' : '−'}$${money(Math.abs(profit))}<br><small>${percent(profit / h.cost * 100)}</small></td><td><button class="text-button guide-link" data-select="${st.id}">交易</button></td></tr>`; }).join('')}</tbody></table></div>` : `<div class="empty-state">${icon('wallet')}<strong>尚無持股</strong>成交後將顯示持股、成本與損益。<br><button class="button secondary" data-view="market">前往市場挑選標的</button></div>`}</section></div><div class="stack"><section class="panel"><div class="panel-header"><h2>資產配置</h2><small>TWD</small></div><div class="panel-body">${allocation()}</div></section><section class="panel"><div class="panel-header"><h2>投資表現</h2></div><div class="panel-body metric-list">${metric('未實現損益', `$${money(stockValue(state) - Object.values(state.holdings).reduce((a, h) => a + h.cost, 0))}`)}${metric('已實現損益', `$${money(state.realized)}`)}${metric('累計銀行利息', `$${money(state.interest, 2)}`)}${metric('累計交易費稅', `$${money(state.fees)}`)}${metric('最大資產回落', `${money(state.maxDrawdown, 2)}%`)}<p class="muted-copy">期末以持股市值結算，不強制賣出；未實現損益尚未扣除賣出費用。</p></div></section></div></div>`;
+  return `${state.finished ? `<div class="scorecard"><h2>${returns > benchmark(state) ? '本局報酬高於比較基準' : '本局報酬未超過比較基準'}</h2><p>挑戰報酬 ${percent(returns)}，同期未來 50 ETF ${percent(benchmark(state))}。回顧消息判讀、交易成本與資產配置，準備你的下一次出發。</p><button class="text-button guide-link" data-action="result">結算明細</button></div>` : ''}<div class="wide-layout portfolio-layout"><div class="stack"><section class="panel"><div class="panel-header"><h2>資產走勢</h2><small>${state.day ? `準備日至第 ${state.day} 交易日` : '準備日'}</small></div><div class="panel-body history-chart">${state.day || state.trades || state.equity[0] !== INITIAL_CASH ? '<div class="equity-plot"></div>' : '<div class="equity-start"><strong>起點 $1,000,000</strong><p>開始交易後，這裡會記錄你的資產變化。</p></div>'}</div></section><section class="panel"><div class="panel-header"><h2>我的持股</h2><small>成本包含買進手續費</small></div>${holdings.length ? `<div class="table-container"><table><thead><tr><th>標的</th><th class="right">股數</th><th class="right">均價 / 現價</th><th class="right">未實現損益</th><th></th></tr></thead><tbody>${holdings.map(st => { const h = state.holdings[st.id], val = h.qty * state.market[st.id].price, profit = val - h.cost; return `<tr><td><div class="stock-cell">${stockSymbol(st)}<span><strong>${st.name}</strong><small>${st.id}</small></span></div></td><td class="right">${money(h.qty)}</td><td class="right">${money(h.cost / h.qty, 2)}<br><small class="neutral">${money(state.market[st.id].price, 2)}</small></td><td class="right ${signClass(profit)}">${profit >= 0 ? '+' : '−'}$${money(Math.abs(profit))}<br><small>${percent(profit / h.cost * 100)}</small></td><td><button class="text-button guide-link" data-select="${st.id}">交易</button></td></tr>`; }).join('')}</tbody></table></div>` : `<div class="empty-state">${icon('wallet')}<strong>尚無持股</strong>成交後將顯示持股、成本與損益。<br><button class="button secondary" data-view="market">前往市場挑選標的</button></div>`}</section></div><div class="stack"><section class="panel"><div class="panel-header"><h2>資產配置</h2><small>TWD</small></div><div class="panel-body">${allocation()}</div></section><section class="panel"><div class="panel-header"><h2>投資表現</h2></div><div class="panel-body metric-list">${metric('未實現損益', `$${money(stockValue(state) - Object.values(state.holdings).reduce((a, h) => a + h.cost, 0))}`)}${metric('已實現損益', `$${money(state.realized)}`)}${metric('累計銀行利息', `$${money(state.interest, 2)}`)}${metric('累計交易費稅', `$${money(state.fees)}`)}${metric('最大資產回落', `${money(state.maxDrawdown, 2)}%`)}<p class="muted-copy">期末以持股市值結算，不強制賣出；未實現損益尚未扣除賣出費用。</p></div></section></div></div>`;
 }
 function metric(label, value) { return `<div class="allocation-row"><span>${label}</span><strong>${value}</strong></div>`; }
 function renderBank() {
-  return `<div class="info-banner">${icon('info')}<div><strong>遊戲利率</strong> 本遊戲每 20 交易日為一個月；以下利率均為遊戲期間利率，非真實銀行年利率。所有存款本金都計入總資產。</div></div><div class="wide-layout"><div class="stack"><section class="panel bank-card"><div class="panel-header"><h2>${icon('bank')}活期存款</h2><span class="rate-badge">每月 0.1%</span></div><div class="panel-body"><div class="bank-card-balance">$ ${money(state.savings, 2)}</div><form id="savings-form" class="form-stack"><label>存入 / 提領金額<input id="savings-amount" type="number" min="1" step="1" inputmode="numeric" value="10000" required ${state.finished ? 'disabled' : ''}></label><div class="form-actions"><button class="button primary" name="operation" value="save" ${state.finished ? 'disabled' : ''}>存入活存</button><button class="button secondary" name="operation" value="withdraw" ${state.finished ? 'disabled' : ''}>提領至現金</button></div></form><small>隨時存提，於第 20、40、60 日按當日活存餘額付息。提領後即可用於股票交易。</small></div></section><section class="panel bank-card"><div class="panel-header"><h2>${icon('clock')}定期存款</h2><span class="rate-badge">最高 1.0%</span></div><div class="panel-body"><p class="section-copy">到期本息自動轉入可用現金。</p><form id="fixed-form" class="form-stack"><label>存款期限<select id="fixed-term"><option value="20">一個月（20 日）· 期滿 0.4%</option><option value="40">二個月（40 日）· 期滿 1.0%</option></select></label><label>存款金額<input id="fixed-amount" type="number" min="1" step="1" inputmode="numeric" value="50000" required ${state.finished ? 'disabled' : ''}></label><button class="button primary" ${state.finished ? 'disabled' : ''}>建立定存</button></form><small>到期自動退還本金與利息至可用現金。提前解約只退本金；到期日必須在第 60 日以內。</small></div></section></div><div class="stack"><section class="panel"><div class="panel-header"><h2>進行中的定存</h2><small>${state.deposits.length} 筆</small></div><div class="panel-body">${state.deposits.length ? state.deposits.map(d => `<article class="deposit-item"><div class="deposit-top"><strong>$ ${money(d.amount)}</strong><span class="rate-badge">${d.term === 20 ? '一' : '二'}個月</span></div><div class="deposit-meta">第 ${d.maturity} 日到期 · 預計利息 $${money(d.amount * d.rate, 2)}</div><div class="progress-track"><span style="width:${(1 - (d.maturity - state.day) / d.term) * 100}%"></span></div><div class="progress-meta"><span>剩餘 ${d.maturity - state.day} 日</span><button class="text-button" data-cancel="${d.id}">提前解約</button></div></article>`).join('') : `<div class="empty-state">${icon('clock')}<strong>尚無定存</strong>建立後顯示本金、利息及到期日。</div>`}</div></section><section class="panel"><div class="panel-header"><h2>資金概況</h2></div><div class="panel-body">${metric('可用現金', `$${money(state.cash)}`)}${metric('活存餘額', `$${money(state.savings, 2)}`)}${metric('定存本金', `$${money(state.deposits.reduce((a, d) => a + d.amount, 0))}`)}${metric('已領利息', `$${money(state.interest, 2)}`)}</div></section></div></div>`;
+  return `<div class="wide-layout"><div class="stack"><section class="panel bank-card"><div class="panel-header"><h2>${icon('bank')}活期存款</h2><span class="rate-badge">每月 0.1%</span></div><div class="panel-body"><div class="bank-card-balance">$ ${money(state.savings, 2)}</div><form id="savings-form" class="form-stack"><label>存入 / 提領金額<input id="savings-amount" type="number" min="1" step="1" inputmode="numeric" value="10000" required ${state.finished ? 'disabled' : ''}></label><div class="form-actions"><button class="button primary" name="operation" value="save" ${state.finished ? 'disabled' : ''}>存入活存</button><button class="button secondary" name="operation" value="withdraw" ${state.finished ? 'disabled' : ''}>提領至現金</button></div></form><small>隨時存提，於第 20、40、60 日按當日活存餘額付息。提領後即可用於股票交易。</small></div></section><section class="panel bank-card"><div class="panel-header"><h2>${icon('clock')}定期存款</h2><span class="rate-badge">最高 1.0%</span></div><div class="panel-body"><p class="section-copy">到期本息自動轉入可用現金。</p><form id="fixed-form" class="form-stack"><label>存款期限<select id="fixed-term"><option value="20">一個月（20 日）· 期滿 0.4%</option><option value="40">二個月（40 日）· 期滿 1.0%</option></select></label><label>存款金額<input id="fixed-amount" type="number" min="1" step="1" inputmode="numeric" value="50000" required ${state.finished ? 'disabled' : ''}></label><button class="button primary" ${state.finished ? 'disabled' : ''}>建立定存</button></form><small>到期自動退還本金與利息至可用現金。提前解約只退本金；到期日必須在第 60 日以內。</small></div></section></div><div class="stack"><section class="panel"><div class="panel-header"><h2>進行中的定存</h2><small>${state.deposits.length} 筆</small></div><div class="panel-body">${state.deposits.length ? state.deposits.map(d => `<article class="deposit-item"><div class="deposit-top"><strong>$ ${money(d.amount)}</strong><span class="rate-badge">${d.term === 20 ? '一' : '二'}個月</span></div><div class="deposit-meta">第 ${d.maturity} 日到期 · 預計利息 $${money(d.amount * d.rate, 2)}</div><div class="progress-track"><span style="width:${(1 - (d.maturity - state.day) / d.term) * 100}%"></span></div><div class="progress-meta"><span>剩餘 ${d.maturity - state.day} 日</span><button class="text-button" data-cancel="${d.id}">提前解約</button></div></article>`).join('') : `<div class="empty-state">${icon('clock')}<strong>尚無定存</strong>建立後顯示本金、利息及到期日。</div>`}</div></section><section class="panel"><div class="panel-header"><h2>資金概況</h2></div><div class="panel-body">${metric('可用現金', `$${money(state.cash)}`)}${metric('活存餘額', `$${money(state.savings, 2)}`)}${metric('定存本金', `$${money(state.deposits.reduce((a, d) => a + d.amount, 0))}`)}${metric('已領利息', `$${money(state.interest, 2)}`)}</div></section></div></div><aside class="bank-rate-note"><strong>遊戲利率</strong><p>每 20 個交易日為一個月。各項利率均為遊戲期間利率，非真實銀行年利率。所有存款本金都計入總資產。</p></aside>`;
 }
 function renderNews() {
   const items = news(state);
   const lead = items.find(item => item.day > 0 && (item.change || item.report)) || items[0];
-  return `<div class="news-edition"><article class="edition-lead">
-    <div class="news-meta"><span>${lead.day ? `第 ${lead.day} 日` : '準備日'}</span><span>${lead.category}</span></div>
-    <h2>${lead.title}</h2><p>${lead.body}</p>
-    <div class="form-actions">${lead.report ? `<button class="button secondary" data-report="${lead.id}">查看財報</button>` : ''}<button class="button secondary" data-select="${lead.id}">查看相關標的</button></div>
-  </article><section class="edition-list" aria-label="其他公開新聞">${items.filter(n => n !== lead).map(n => `<div class="edition-story">${newsItem(n)}<p class="edition-deck">${n.body.split('。')[0]}。</p></div>`).join('')}</section></div>`;
+  return `<div class="news-edition">
+    <article class="edition-lead">
+      <div class="news-meta"><span>${lead.day ? `第 ${lead.day} 日` : '準備日'}</span><span>${lead.category}</span></div>
+      <h2>${lead.title}</h2>
+      <p>${lead.body}</p>
+      <div class="edition-links">${lead.report ? `<button class="text-button" data-report="${lead.id}">查看財報</button>` : ''}<button class="text-button" data-select="${lead.id}">查看相關標的</button></div>
+    </article>
+    <section class="edition-list" aria-label="其他公開新聞">${items.filter(n => n !== lead).map(n => `<div class="edition-story">${newsItem(n)}<p class="edition-deck">${n.body.split('。')[0]}。</p></div>`).join('')}</section>
+  </div>`;
 }
 function renderIntel() {
   return `<div class="stack"><section class="panel rumor-progress"><div class="progress-meta"><span>小道消息</span><span>${state.clues.length} / 5</span></div><div class="progress-track"><span style="width:${state.clues.length / 5 * 100}%"></span></div></section><div class="wide-layout"><section class="panel"><div class="panel-header"><h2>已取得消息</h2></div><div class="panel-body">${state.clues.length ? [...state.clues].reverse().map(found => { const c = CLUES[found.key], outcome = clueOutcome(state, found.key); return `<article class="clue-card"><div class="clue-top"><span>第 ${found.foundDay} 日取得</span><b class="badge ${outcome}">${outcome === 'pending' ? '待驗證' : outcome === 'confirmed' ? '方向應驗' : '消息落空'}</b></div><h3>${c.title}</h3><p>${c.text}</p><div class="clue-bottom"><span>${c.stock} · 第 ${c.target} 日</span><span>${found.foundDay >= c.target ? '取得時已過事件日' : outcome === 'pending' ? '未經證實' : '可與公開新聞核對'}</span></div></article>`; }).join('') : '<div class="empty-state">尚未取得消息。</div>'}</div></section><div class="stack"><section class="panel"><div class="panel-header"><h2>消息代碼</h2></div><div class="panel-body"><form id="clue-form" class="clue-input"><input id="clue-code" placeholder="輸入代碼" aria-label="線索代碼" autocomplete="off" maxlength="40" required><button class="button primary" ${state.finished ? 'disabled' : ''}>確認</button></form></div></section><section class="panel"><div class="panel-header"><h2>街角咖啡廳</h2><span class="rate-badge">$3,000</span></div><div class="panel-body"><button class="button secondary" data-action="coffee" ${state.finished || state.clues.some(c => c.key === 'paid') ? 'disabled' : ''}>${state.clues.some(c => c.key === 'paid') ? '已取得消息' : '購買消息'}</button><p class="muted-copy">匿名耳語，每局一次。</p></div></section></div></div></div>`;
