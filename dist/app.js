@@ -1,5 +1,6 @@
 import { ClassroomClient } from './classroom-client.js';
 import { renderClassroom, classroomCsv } from './classroom-ui.js';
+import { renderReports } from './reports-ui.js';
 import { STOCKS, CLUES, INITIAL_CASH, TOTAL_DAYS, createGame, upgradeGame, totalAssets, stockValue, benchmark, changePercent, quote, maxBuy, trade, bank, cancelDeposit, unlock, clueOutcome, advanceDay, news, validateSave } from './engine.js';
 import { movingAverage } from './technical.js';
 import { DAY_DURATION_MS, createTradingClock } from './clock.js';
@@ -44,11 +45,13 @@ let view = 'market', selected = '2801', side = 'buy', orderQty = 1000, range = 3
 const tradingClock = createTradingClock({ onDay: nextDay, onTick: updateClockUI });
 let soloGame = state, selectedStudent = '', activeClassKey = '';
 const classroom = new ClassroomClient({ onUpdate: applyClassroom, onStatus: classroomStatus });
+let reportCompany = '2801';
 const viewMeta = {
   market: ['市場總覽', '', '', 'grid'],
   portfolio: ['投資組合', '', '', 'wallet'],
   bank: ['數位銀行', '', '', 'bank'],
   news: ['市場新聞', '', '', 'news'],
+  reports: ['公司財報', '', '', 'chart'],
   intel: ['小道消息', '', '', 'spy'],
   journal: ['投資紀錄', '', '', 'journal'],
   classroom: ['課堂', '', '', 'bank'],
@@ -57,7 +60,8 @@ function save() { if (classroom.active) { updateSaveStatus(); return; } soloGame
 function updateSaveStatus() { if (classroom.active) { $('#save-status').innerHTML = `${icon(classroom.connected ? 'shield' : 'info')}${classroom.connected ? '課堂已同步' : '課堂同步中'}`; return; } $('#save-status').innerHTML = `${icon(storageAvailable ? 'shield' : 'info')}${storageAvailable ? '進度已自動儲存' : '無法存檔 · 請保留此頁'}`; }
 function notify(message, error = false) { clearTimeout(toastTimer); $('#toast').textContent = message; $('#toast').className = `toast visible${error ? ' error' : ''}`; toastTimer = setTimeout(() => $('#toast').classList.remove('visible'), 4500); }
 async function safeAction(fn, action) { try { if (classroom.active) { if (!action) throw new Error('課堂操作需由伺服器確認。'); await classroom.action({ ...action, expectedDay: state.day }); notify('操作已完成。'); } else fn(); save(); render(); return true; } catch (e) { notify(e.message, true); return false; } }
-function setView(next) { if (!viewMeta[next]) return; if (classroom.role === 'teacher' && !['market', 'news', 'classroom'].includes(next)) next = 'classroom'; view = next; render(); if (next === 'classroom' && !classroom.active) classroom.loadRooms(); window.scrollTo({ top: 0, behavior: 'instant' }); }
+const hostViews = ['market', 'news', 'reports', 'classroom'];
+function setView(next) { if (!viewMeta[next]) return; if (classroom.role === 'teacher' && !hostViews.includes(next)) next = 'classroom'; view = next; render(); if (next === 'classroom' && !classroom.active) classroom.loadRooms(); window.scrollTo({ top: 0, behavior: 'instant' }); }
 function stockSymbol(st) { return `<span class="stock-symbol" style="background:${st.color}">${st.short}</span>`; }
 function drawSpark(values, positive = true, width = 100, height = 35) { const min = Math.min(...values), max = Math.max(...values), scale = max - min || 1; const points = values.map((v, i) => `${(i / Math.max(values.length - 1, 1) * width).toFixed(1)},${(height - 3 - (v - min) / scale * (height - 6)).toFixed(1)}`).join(' '); return `<svg viewBox="0 0 ${width} ${height}" class="mini-chart" aria-hidden="true"><polyline points="${points}" stroke="${positive ? '#f18b86' : '#78c8a7'}" fill="none" stroke-width="1.6" stroke-linejoin="round"/></svg>`; }
 function renderStats() {
@@ -67,7 +71,7 @@ function renderStats() {
 }
 function render() {
   const meta = viewMeta[view];
-  $('#nav').innerHTML = Object.entries(viewMeta).filter(([key]) => classroom.role !== 'teacher' || ['market', 'news', 'classroom'].includes(key)).map(([key, m]) => `<button class="nav-button ${view === key ? 'active' : ''}" data-view="${key}" ${view === key ? 'aria-current="page"' : ''} title="${m[0]}">${icon(m[3])}<span class="nav-label">${m[0]}</span>${key === 'intel' && state.clues.length ? `<span class="nav-count">${state.clues.length}</span>` : ''}</button>`).join('');
+  $('#nav').innerHTML = Object.entries(viewMeta).filter(([key]) => classroom.role !== 'teacher' || hostViews.includes(key)).map(([key, m]) => `<button class="nav-button ${view === key ? 'active' : ''}" data-view="${key}" ${view === key ? 'aria-current="page"' : ''} title="${m[0]}">${icon(m[3])}<span class="nav-label">${m[0]}</span>${key === 'intel' && state.clues.length ? `<span class="nav-count">${state.clues.length}</span>` : ''}</button>`).join('');
   $('#breadcrumb').textContent = meta[0]; $('#page-title').textContent = view === 'classroom' && classroom.role === 'teacher' ? '主辦模式' : meta[0];
   const month = Math.min(3, Math.ceil(Math.max(state.day, 1) / 20)), day = ((state.day - 1) % 20) + 1;
   $('#day-label').textContent = state.finished ? '三個月挑戰 · 已結算' : `第 ${month} 個月 · ${state.day ? `第 ${day} 日` : '準備日'} / 共 60 交易日`;
@@ -77,8 +81,13 @@ function render() {
   updateClockUI();
   renderTicker();
   renderStats(); $('#stats').hidden = view !== 'portfolio' || classroom.role === 'teacher'; updateSaveStatus(); updateClassBanner();
-  $('#content').innerHTML = ({ market: renderMarket, portfolio: renderPortfolio, bank: renderBank, news: renderNews, intel: renderIntel, journal: renderJournal, classroom: () => renderClassroom(classroom, selectedStudent) })[view]();
-  if (view === 'market') { renderTable(); updateQuote(); }
+  $('#content').innerHTML = ({ market: renderMarket, portfolio: renderPortfolio, bank: renderBank, news: renderNews, reports: () => renderReports(state, STOCKS, reportCompany), intel: renderIntel, journal: renderJournal, classroom: () => renderClassroom(classroom, selectedStudent) })[view]();
+  if (view === 'market') {
+    const stock = STOCKS.find(item => item.id === selected);
+    if (!stock.etf) $('.chart-panel .chart-caption').insertAdjacentHTML('beforeend', `<button class="text-button guide-link" data-report="${stock.id}">查看財報</button>`);
+    renderTable();
+    updateQuote();
+  }
 }
 function chartSvg() {
   const full = state.market[selected].history, history = full.slice(-range), offset = full.length - history.length;
@@ -122,7 +131,7 @@ function updateQuote() {
   if (classroom.active && (classroom.role === 'teacher' || !classroom.connected || classroom.room?.status !== 'active')) error = classroom.role === 'teacher' ? '主辦看盤模式不提供下單。' : !classroom.connected ? '請等待課堂同步後再下單。' : '請等待老師開放交易。';
   $('#order-error').textContent = error; $('#order-submit').disabled = Boolean(error);
 }
-function newsItem(n) { return `<article class="news-item"><div class="news-meta"><span class="news-tag">${n.category}</span><span>${n.day ? `第 ${n.day} 交易日` : '開局觀點'}</span></div><details><summary>${n.title}</summary><p>${n.body}</p>${n.id ? `<button class="text-button guide-link" data-select="${n.id}">查看相關標的 ${n.id}</button>` : ''}</details></article>`; }
+function newsItem(n) { return `<article class="news-item"><div class="news-meta"><span class="news-tag">${n.category}</span><span>${n.day ? `第 ${n.day} 交易日` : '開局觀點'}</span></div><details><summary>${n.title}</summary><p>${n.body}</p>${n.report ? `<button class="text-button guide-link" data-report="${n.id}">查看財報</button>` : ''}${n.id ? `<button class="text-button guide-link" data-select="${n.id}">查看相關標的 ${n.id}</button>` : ''}</details></article>`; }
 function equityChart() {
   const values = state.equity, w = 660, h = 240, pad = 30, lo = Math.min(...values, INITIAL_CASH) * .99, hi = Math.max(...values, INITIAL_CASH) * 1.01;
   const y = v => h - pad - (v - lo) / (hi - lo) * (h - 2 * pad), x = i => pad + i / 60 * (w - pad * 2);
@@ -201,6 +210,7 @@ document.addEventListener('click', async e => {
   if (d.action === 'class-copy') { const link=location.origin+'/?room='+classroom.session.code; try { await navigator.clipboard.writeText(link); notify('加入連結已複製。'); } catch { notify(link); } return; }
   if (d.action === 'class-export') { const url=URL.createObjectURL(new Blob([classroomCsv(classroom.payload)],{type:'text/csv;charset=utf-8;'})); const a=document.createElement('a');a.href=url;a.download=classroom.session.code+'-班級紀錄.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return; }
   if (d.view) return setView(d.view);
+  if (d.report) { reportCompany = d.report; return setView('reports'); }
   if (d.select) { selected = d.select; side = 'buy'; setView('market'); return; }
   if (d.watch) { const i = state.watchlist.indexOf(d.watch); i < 0 ? state.watchlist.push(d.watch) : state.watchlist.splice(i, 1); save(); render(); return; }
   if (d.range) { range = Number(d.range); render(); return; }
@@ -231,7 +241,10 @@ document.addEventListener('click', async e => {
   }
 });
 document.addEventListener('input', e => { if (e.target.id === 'quantity') { orderQty = Number(e.target.value); updateQuote(); } if (e.target.id === 'stock-search') { query = e.target.value; renderTable(); } });
-document.addEventListener('change', e => { if (e.target.id === 'sector-filter') { sector = e.target.value; renderTable(); } });
+document.addEventListener('change', e => {
+  if (e.target.id === 'sector-filter') { sector = e.target.value; renderTable(); }
+  if (e.target.id === 'report-company') { reportCompany = e.target.value; renderWithDrafts(); }
+});
 document.addEventListener('submit', async e => {
   e.preventDefault();
   if (['class-create-form','class-join-form'].includes(e.target.id)) { if(classroom.busy)return; classroom.busy=true; try { if(e.target.id==='class-create-form') await classroom.create($('#class-name').value); else await classroom.join($('#class-code').value,$('#class-student-name').value); } catch(err) { notify(err.message,true); } finally { classroom.busy=false; classroomStatus(); } return; }

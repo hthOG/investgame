@@ -1,0 +1,45 @@
+import { REPORTS } from './fundamentals.js';
+
+const number = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 0 });
+const signed = n => `${n > 0 ? '+' : ''}${n.toFixed(2)}%`;
+
+export function renderReports(state, stocks, id) {
+  const companies = stocks.filter(stock => !stock.etf);
+  const stock = companies.find(company => company.id === id) || companies[0];
+  const report = REPORTS[stock.id];
+  const released = state.day >= report.day;
+  const historical = report.day < (state.financialsFrom ?? state.day + 1);
+  const prices = state.market[stock.id].history;
+  const releaseIndex = released && !historical ? prices.findIndex(c => c.day === report.day) : -1;
+  const dayReturn = releaseIndex > 0 ? (prices[releaseIndex].close / prices[releaseIndex - 1].close - 1) * 100 : null;
+  const rows = [
+    ['損益表', [
+      [stock.id === '2807' ? '營業淨收益' : '營業收入', 'revenue'], ['直接成本', 'costs'], ['毛利', 'gross'],
+      ['毛利率', 'margin'], ['營業費用', 'expenses'], ['營業利益', 'operating'],
+      ['業外損益', 'other'], ['所得稅', 'tax'], ['稅後淨利', 'net'], ['每股盈餘（EPS）', 'eps'],
+    ]],
+    ['資產負債表', [['總資產', 'assets'], ['總負債', 'liabilities'], ['股東權益', 'equity'], ['現金及約當現金', 'cash']]],
+    ['現金流量摘要', [['營業活動現金流', 'operatingCash'], ['資本支出', 'capex'], ['自由現金流', 'freeCash']]],
+  ];
+  const format = (key, n) => key === 'eps' ? n.toFixed(2) : key === 'margin' ? `${(n * 100).toFixed(1)}%` : number.format(n);
+  const announcement = released ? `第 ${report.day} 日公布` : `預計第 ${report.day} 日公布`;
+  const status = released
+    ? `<strong>EPS ${report.result}</strong><span>${historical ? '既有存檔補列財報，歷史價格保留。' : dayReturn === null ? '' : `公告日收盤漲跌 ${signed(dayReturn)}`}</span><p>${report.note}</p>`
+    : `<strong>${announcement}</strong><span>本季實際數字於公告後揭露</span>`;
+  const calendar = [...companies].sort((a, b) => REPORTS[a.id].day - REPORTS[b.id].day)
+    .map(company => {
+      const date = REPORTS[company.id].day;
+      return `<li><button class="owned-room" data-report="${company.id}" aria-pressed="${company.id === stock.id}"><span>${company.name}<small>${company.id}</small></span><span>第 ${date} 日 · ${state.day >= date ? '已公布' : '待公布'}</span></button></li>`;
+    }).join('');
+  return `<div class="wide-layout reports-layout">
+    <section class="panel">
+      <div class="panel-header report-header"><label class="sr-only" for="report-company">公司</label><select id="report-company">${companies.map(company => `<option value="${company.id}" ${company.id === stock.id ? 'selected' : ''}>${company.id} ${company.name}</option>`).join('')}</select><button class="button secondary" data-select="${stock.id}">查看行情</button></div>
+      <div class="panel-body report-status"><div>${status}</div><div><span>市場預期 EPS</span><strong>${report.expectedEps.toFixed(2)} 元</strong></div></div>
+      <div class="table-container"><table class="report-table"><caption>金額為新臺幣百萬元，EPS 為元／股</caption>
+        <thead><tr><th scope="col">科目</th><th scope="col" class="right">上季</th><th scope="col" class="right">本季</th></tr></thead>
+        ${rows.map(([title, metrics]) => `<tbody><tr><th class="report-section" colspan="3" scope="rowgroup">${title}</th></tr>${metrics.map(([label, key]) => `<tr><th scope="row">${label}</th><td class="right">${format(key, report.previous[key])}</td><td class="right${released ? '' : ' neutral'}">${released ? format(key, report.current[key]) : '—'}</td></tr>`).join('')}</tbody>`).join('')}
+      </table></div>
+    </section>
+    <aside class="panel"><div class="panel-header"><h2>公布日程</h2></div><div class="panel-body"><ul class="report-calendar">${calendar}</ul><p class="muted-copy">遊戲內模擬財報。ETF 不列入公司財報日程。</p></div></aside>
+  </div>`;
+}

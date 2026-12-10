@@ -1,4 +1,5 @@
 import { PATTERN_KEYS, createTechnicalState, nextTechnicalCandle, validTechnicalState } from './technical.js';
+import { reportEvents } from './fundamentals.js';
 export const INITIAL_CASH = 1_000_000;
 export const TOTAL_DAYS = 60;
 export const STOCKS = [
@@ -31,11 +32,13 @@ export const CLUES = {
   konami: { title: '老玩家的秘密頻道', text: '新葉的研究時程似乎卡住了，第 35 日可能傳出延期。這次要先想好最壞的情況。', source: '復古遊戲頻道', stock: '2808', target: 35, direction: -1 },
   paid: { title: '咖啡廳裡的低語', text: '有人很肯定地說：森活會在第 14 日宣布大量關店，股價一定大跌。消息沒有附上任何資料。', source: '匿名耳語 · 未經查證', stock: '2804', target: 14, direction: -1 },
 };
+export const FINANCIAL_EVENTS = reportEvents(STOCKS);
 const round = n => Math.round(n * 100) / 100;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 function random(state) { let t = state.rng += 0x6D2B79F5; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); state.rng >>>= 0; return ((t ^ t >>> 14) >>> 0) / 4294967296; }
 export function createGame(seed = Date.now() >>> 0) {
   const s = { version: 1, seed, rng: seed, day: 0, cash: INITIAL_CASH, savings: 0, deposits: [], holdings: {}, market: {}, journal: [], clues: [], watchlist: ['2801', '2802', '0050'], equity: [INITIAL_CASH], peak: INITIAL_CASH, maxDrawdown: 0, realized: 0, interest: 0, fees: 0, trades: 0, nextId: 1, finished: false };
+  s.financialsFrom = 1;
   STOCKS.forEach((stock, index) => {
     const rng = () => random(s);
     const kind = PATTERN_KEYS[(index + (seed >>> 0) % PATTERN_KEYS.length) % PATTERN_KEYS.length];
@@ -51,6 +54,7 @@ export function createGame(seed = Date.now() >>> 0) {
 }
 export function upgradeGame(s) {
   // Preserve existing cash, holdings, history and completed days when upgrading old saves.
+  s.financialsFrom ??= s.day + 1;
   STOCKS.forEach(st => { if (!s.market[st.id].technical) s.market[st.id].technical = createTechnicalState(() => random(s), st, s.market[st.id].price); });
   return s;
 }
@@ -110,15 +114,24 @@ export function unlock(s, key) {
   s.clues.push({ key, foundDay: s.day }); log(s, 'intel', `發現情報：${CLUES[key].title}`, 0, CLUES[key].source); track(s); return CLUES[key];
 }
 export function clueOutcome(s, key) { const c = CLUES[key]; if (s.day < c.target) return 'pending'; const e = EVENTS.find(e => e.id === c.stock && e.day === c.target); return Math.sign(e?.change || 0) === c.direction ? 'confirmed' : 'false'; }
-export function advanceDay(s, { events = EVENTS } = {}) {
+export function advanceDay(s, { events = EVENTS, reports = FINANCIAL_EVENTS } = {}) {
   if (s.finished) throw new Error('本次挑戰已經結算。');
+  s.financialsFrom ??= s.day + 1;
   s.day++;
+  const releases = reports.filter(report => report.day === s.day && report.day >= s.financialsFrom);
   const sentiment = (random(s) - .5) * .0018;
   const sectors = Object.fromEntries([...new Set(STOCKS.map(st => st.sector))].map(sector => [sector, (random(s) - .5) * .0012]));
-  STOCKS.forEach(st => { const m = s.market[st.id], event = events.find(e => e.day === s.day && e.id === st.id); m.history.push(nextTechnicalCandle(() => random(s), m, st, { day: s.day, event: event?.change || 0, sentiment: sentiment + sectors[st.sector] })); });
+  STOCKS.forEach(st => {
+    const m = s.market[st.id], event = events.find(e => e.day === s.day && e.id === st.id);
+    const report = releases.find(e => e.id === st.id);
+    const shock = (event?.change || 0) + (report?.change || 0);
+    m.history.push(nextTechnicalCandle(() => random(s), m, st, {
+      day: s.day, event: shock, earnings: !!report?.change, sentiment: sentiment + sectors[st.sector],
+    }));
+  });
   if (s.day % 20 === 0) { const interest = round(s.savings * .001); s.savings = round(s.savings + interest); s.interest = round(s.interest + interest); if (interest) log(s, 'interest', '活存月底付息', interest); }
   s.deposits = s.deposits.filter(d => { if (d.maturity > s.day) return true; const interest = round(d.amount * d.rate); s.cash = round(s.cash + d.amount + interest); s.interest = round(s.interest + interest); log(s, 'interest', '定存到期入帳', d.amount + interest, `本金 $${d.amount.toLocaleString('en-US')} · 利息 $${interest.toLocaleString('en-US')}`); return false; });
-  events.filter(e => e.day === s.day).forEach(e => log(s, 'news', e.title, 0));
+  [...events.filter(e => e.day === s.day), ...releases].forEach(e => log(s, 'news', e.title, 0));
   s.finished = s.day === TOTAL_DAYS; track(s); return { monthEnd: s.day % 20 === 0, finished: s.finished };
 }
 export function news(s) {
@@ -132,11 +145,13 @@ export function news(s) {
     ['投資筆記', '高報酬伴隨高波動，留意持股集中度', '同產業持股可能一起漲跌。現金與存款能降低組合波動，但也可能錯過漲幅。'],
     ['交易提醒', '頻繁進出之前，把交易成本也算進去', '手續費設有最低 20 元，賣出另計證交稅。少量高頻交易可能侵蝕獲利。'],
   ];
-  for (let d = 3; d <= s.day; d += 4) { if (EVENTS.some(e => e.day === d)) continue; const f = fillers[Math.floor(d / 4) % fillers.length]; base.push({ day: d, category: f[0], title: f[1], body: f[2], id: '0050' }); }
-  return [...base, ...EVENTS.filter(e => e.day <= s.day)].sort((a, b) => b.day - a.day);
+  const published = [...EVENTS, ...FINANCIAL_EVENTS.filter(e => e.day >= (s.financialsFrom ?? s.day + 1))].filter(e => e.day <= s.day);
+  for (let d = 3; d <= s.day; d += 4) { if (published.some(e => e.day === d)) continue; const f = fillers[Math.floor(d / 4) % fillers.length]; base.push({ day: d, category: f[0], title: f[1], body: f[2], id: '0050' }); }
+  return [...base, ...published].sort((a, b) => b.day - a.day);
 }
 export function validateSave(value) {
   if (!value || value.version !== 1 || !Number.isInteger(value.day) || value.day < 0 || value.day > 60 || !Number.isInteger(value.rng) || value.finished !== (value.day === 60)) return false;
+  if (value.financialsFrom !== undefined && (!Number.isInteger(value.financialsFrom) || value.financialsFrom < 1 || value.financialsFrom > TOTAL_DAYS + 1)) return false;
   if (!['cash', 'savings', 'peak', 'maxDrawdown', 'realized', 'fees', 'interest'].every(k => Number.isFinite(value[k])) || value.cash < 0 || value.savings < 0) return false;
   if (!Array.isArray(value.deposits) || !Array.isArray(value.journal) || !Array.isArray(value.clues) || !Array.isArray(value.equity) || !Array.isArray(value.watchlist) || !value.holdings) return false;
   if (value.clues.some(c => !Object.hasOwn(CLUES, c.key)) || value.watchlist.some(id => !STOCKS.some(st => st.id === id))) return false;

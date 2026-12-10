@@ -89,6 +89,7 @@ export class ClassroomService {
     const hash = await tokenHash(input.secret), existing = await this.store.member(code, input.id);
     if (existing) { if (existing.tokenHash !== hash) fail('加入憑證不符。', 403); return existing; }
     const now = this.now(), game = createGame(room.seed);
+    game.financialsFrom = room.game.financialsFrom ?? room.game.day + 1;
     while (game.day < room.game.day) advanceDay(game);
     const member = { id: input.id, code, name: name(input.name), tokenHash: hash, game, joinDay: room.game.day, joinedAt: now, lastSeen: now, actions: [], revision: 0 };
     try { if (!await this.store.insertMember(member)) fail('班級已達 100 人上限。', 409); }
@@ -96,7 +97,11 @@ export class ClassroomService {
     return member;
   }
   async authenticate(code, id, secret) { const member = await this.store.member(code, id); if (!member || member.tokenHash !== await tokenHash(secret || '')) fail('學生憑證無效，請重新加入班級。', 403); return member; }
-  sync(member, room) { while (member.game.day < room.game.day) advanceDay(member.game); return member; }
+  sync(member, room) {
+    member.game.financialsFrom = room.game.financialsFrom ?? room.game.day + 1;
+    while (member.game.day < room.game.day) advanceDay(member.game);
+    return member;
+  }
   async player(code, id, secret, action) {
     await this.authenticate(code, id, secret);
     if (action && !uuid(action.requestId)) fail('交易請求編號無效。');

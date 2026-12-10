@@ -39,3 +39,8 @@ body{background:var(--bg)}.sidebar{background:#121720;border-color:#2b3340}.topb
 @media(prefers-reduced-motion:reduce){.ticker{overflow-x:auto}.ticker-track{animation:none!important;will-change:auto}.ticker-copy[aria-hidden="true"]{display:none}}
 .clue-input .button{flex-shrink:0;white-space:nowrap}.stat-card{min-width:0}
 @media(max-width:360px){.stat-value{font-size:19px}.stat-value .currency{font-size:11px;margin-right:2px}}
+
+/* Quarterly statements and release calendar */
+.reports-layout{grid-template-columns:minmax(0,2fr) minmax(235px,1fr);align-items:start}.reports-layout .report-header{gap:8px;flex-wrap:wrap}.report-status{display:flex;justify-content:space-between;gap:16px;color:var(--muted);line-height:1.55}.report-status strong{display:block;color:var(--text)}.report-status span{display:block;font-size:.875rem}.report-status p{margin:8px 0 0}.report-status>div:last-child{flex:0 0 auto;text-align:right}.report-table caption{text-align:left;padding:10px 14px;color:var(--muted);font-size:.8125rem}.report-table th[scope=row]{text-align:left}.report-table th.report-section{background:#222c3b;color:#d7e3f7;text-align:left}.report-table td{font-variant-numeric:tabular-nums}.report-calendar{list-style:none;margin:0;padding:0;display:grid;gap:8px}.report-calendar button{width:100%;font-size:.875rem}.report-calendar button[aria-pressed=true]{border-color:var(--mint)}
+@media(max-width:950px){.reports-layout{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.sidebar nav{grid-template-columns:repeat(auto-fit,minmax(38px,1fr))}.report-status{flex-wrap:wrap}.report-status>div:last-child{text-align:left}.report-table th,.report-table td{padding-inline:8px}}

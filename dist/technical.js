@@ -34,7 +34,7 @@ export function createTechnicalState(rng, stock, price, kind, initial = false) {
 export function validTechnicalState(t) {
   return !!t && t.version === 1 && PATTERN_KEYS.includes(t.kind) && Number.isInteger(t.step) && Number.isInteger(t.length) && t.length >= 28 && t.length <= 42 && t.step >= 0 && t.step <= t.length && ['origin', 'amplitude', 'noise', 'baseVolume'].every(k => Number.isFinite(t[k])) && t.amplitude > 0 && t.amplitude < .3 && t.baseVolume > 0 && Array.isArray(t.anchors) && t.anchors.length >= 4 && t.anchors.length <= 12 && t.anchors.every((p, i, arr) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) && p[0] >= 0 && p[0] <= 1 && Math.abs(p[1]) < 4 && (i === 0 ? p[0] === 0 && p[1] === 0 : p[0] > arr[i - 1][0])) && t.anchors.at(-1)[0] === 1;
 }
-export function nextTechnicalCandle(rng, market, stock, { day, event = 0, sentiment = 0 } = {}) {
+export function nextTechnicalCandle(rng, market, stock, { day, event = 0, earnings = false, sentiment = 0 } = {}) {
   let t = market.technical;
   if (!t || t.step >= t.length) {
     let kind = PATTERN_KEYS[Math.floor(rng() * PATTERN_KEYS.length)];
@@ -65,7 +65,7 @@ export function nextTechnicalCandle(rng, market, stock, { day, event = 0, sentim
   const recent = market.history.slice(-20), recentHigh = Math.max(...recent.map(c => c.close)), recentLow = Math.min(...recent.map(c => c.close));
   const breakout = recent.length >= 10 && (close > recentHigh * 1.003 || close < recentLow * .997);
   const secondTest = ['doubleBottom', 'doubleTop'].includes(t.kind) && progress >= .54 && progress <= .66;
-  const activity = (Math.abs(slope) < .002 ? .72 : 1) * (secondTest ? .67 : 1) * (breakout ? 1.65 : 1) * (event ? 2.7 : 1);
+  const activity = (Math.abs(slope) < .002 ? .72 : 1) * (secondTest ? .67 : 1) * (breakout ? 1.65 : 1) * (event ? (earnings ? 3.2 : 2.7) : 1);
   const volume = Math.max(100, Math.round(t.baseVolume * activity * (.86 + rng() * .28) * (1 + Math.abs(change) * 8)));
   // News reprices the structural baseline, rather than mechanically reverting the gap next day.
   if (event) t.origin += Math.log1p(event);
