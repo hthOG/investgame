@@ -41,6 +41,34 @@ body{background:var(--bg)}.sidebar{background:#121720;border-color:#2b3340}.topb
 @media(max-width:360px){.stat-value{font-size:19px}.stat-value .currency{font-size:11px;margin-right:2px}}
 
 /* Quarterly statements and release calendar */
-.reports-layout{grid-template-columns:minmax(0,2fr) minmax(235px,1fr);align-items:start}.reports-layout .report-header{gap:8px;flex-wrap:wrap}.report-status{display:flex;justify-content:space-between;gap:16px;color:var(--muted);line-height:1.55}.report-status strong{display:block;color:var(--text)}.report-status span{display:block;font-size:.875rem}.report-status p{margin:8px 0 0}.report-status>div:last-child{flex:0 0 auto;text-align:right}.report-table caption{text-align:left;padding:10px 14px;color:var(--muted);font-size:.8125rem}.report-table th[scope=row]{text-align:left}.report-table th.report-section{background:#222c3b;color:#d7e3f7;text-align:left}.report-table td{font-variant-numeric:tabular-nums}.report-calendar{list-style:none;margin:0;padding:0;display:grid;gap:8px}.report-calendar button{width:100%;font-size:.875rem}.report-calendar button[aria-pressed=true]{border-color:var(--mint)}
-@media(max-width:950px){.reports-layout{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:600px){.sidebar nav{grid-template-columns:repeat(auto-fit,minmax(38px,1fr))}.report-status{flex-wrap:wrap}.report-status>div:last-child{text-align:left}.report-table th,.report-table td{padding-inline:8px}}
+.reports-layout { container: reports / inline-size; display: grid; gap: 12px; }
+.report-overview { padding: 14px 18px; }
+.report-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.report-toolbar select, .report-toolbar .button { font-size: 1rem; }
+.report-status { margin-inline-start: auto; line-height: 1.5; color: var(--muted); }
+.report-status strong { display: block; font-size: 1rem; color: var(--text); }
+.report-status span { display: block; font-size: .875rem; }
+.report-schedule { margin-top: 10px; color: var(--muted); }
+.report-schedule summary { width: fit-content; cursor: pointer; color: var(--mint); }
+.report-calendar { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
+.report-calendar button { width: 100%; font-size: .9375rem; }
+.report-calendar button[aria-pressed=true] { border-color: var(--mint); }
+.report-units { margin: 0; color: var(--muted); font-size: .875rem; }
+.report-statements { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); align-items: start; }
+.report-table th, .report-table td { font-size: 1rem; padding: 8px 12px; line-height: 1.4; }
+.report-table th[scope=row], .report-table th.report-section { text-align: left; }
+.report-table th.report-section { background: #222c3b; color: #d7e3f7; font-size: 1.0625rem; }
+.report-table td { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.report-table .report-total { background: var(--panel-2); }
+.report-table .report-total td { font-weight: 700; }
+@container reports (min-width: 700px) {
+  .report-statements { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .report-table th, .report-table td { font-size: 1.0625rem; }
+  .report-table th.report-section { font-size: 1.125rem; }
+}
+@media(max-width:600px) {
+  .sidebar nav { grid-template-columns: repeat(auto-fit, minmax(38px, 1fr)); }
+  .report-overview { padding-inline: 12px; }
+  .report-status { margin-inline-start: 0; flex-basis: 100%; }
+  .report-table th, .report-table td { padding-inline: 8px; }
+}
