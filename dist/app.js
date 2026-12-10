@@ -126,13 +126,16 @@ function render() {
   const meta = viewMeta[view];
   renderNav(); renderIntro();
   $('#breadcrumb').textContent = meta[0]; $('#page-title').textContent = view === 'classroom' && classroom.role === 'teacher' ? '主辦模式' : meta[0];
+  const compactHeading = view === 'market';
+  $('.page-heading').classList.toggle('is-compact', compactHeading);
+  $('#page-title').classList.toggle('sr-only', compactHeading);
+  $('.page-heading button').hidden = compactHeading;
   const month = Math.min(3, Math.ceil(Math.max(state.day, 1) / 20)), day = ((state.day - 1) % 20) + 1;
   $('#day-label').textContent = state.finished ? '三個月挑戰 · 已結算' : `第 ${month} 個月 · ${state.day ? `第 ${day} 日` : '準備日'} / 共 60 交易日`;
   $('#next-button').disabled = state.finished;
   $('#next-button').innerHTML = state.finished ? `挑戰已完成 ${icon('check')}` : `下一交易日 ${icon('calendar')}`;
   $('#auto-button').disabled = state.finished;
   updateClockUI();
-  renderTicker();
   renderStats(); $('#stats').hidden = view !== 'portfolio' || classroom.role === 'teacher'; updateSaveStatus(); updateClassBanner();
   $('#content').innerHTML = (infoViews.includes(view) ? informationTabs() : '') + ({ market: renderMarket, portfolio: renderPortfolio, bank: renderBank, news: renderNews, reports: () => renderReports(state, STOCKS, reportCompany), intel: () => '<p class="rumor-note">傳聞可以當線索，等公開消息再查證。</p>' + renderIntel(), journal: renderJournal, classroom: () => renderClassroom(classroom, selectedStudent) })[view]();
   if (view === 'market') {
@@ -164,11 +167,7 @@ function chartLegend() {
 }
 function renderMarket() {
   const st = STOCKS.find(st => st.id === selected), m = state.market[selected], c = m.history.at(-1), change = changePercent(state, selected);
-  const today = news(state).find(item => item.day === state.day && (item.report || item.change));
-  const brief = today ? `<strong>${today.title}</strong><button class="text-button" data-view="news">閱讀消息</button>`
-    : `<strong>${state.day ? '今日沒有新的公司公告' : '開盤前先選一檔股票'}</strong><span>${state.day ? '留意價格、成交量與手上的部位。' : '比較價格、近期走勢和公開消息，再決定投入多少。'}</span>`;
-  return `<aside class="market-brief"><span class="brief-label">${state.day ? '今日焦點' : '準備日'}</span>${brief}</aside>
-    <div class="market-panes" aria-label="看盤區塊">${[['quotes','行情'],['chart','圖表'],['trade','交易']].map(([key,label]) => `<button class="button secondary" data-market-pane="${key}" aria-pressed="${marketPane === key}">${label}</button>`).join('')}</div>
+  return `<div class="market-panes" aria-label="看盤區塊">${[['quotes','行情'],['chart','圖表'],['trade','交易']].map(([key,label]) => `<button class="button secondary" data-market-pane="${key}" aria-pressed="${marketPane === key}">${label}</button>`).join('')}</div>
     <div class="market-layout" data-pane="${marketPane}">
       <section class="market-quotes" data-market-block="quotes" tabindex="-1"><div class="panel-header"><h2>行情列表 <small>${STOCKS.length} 檔標的</small></h2></div><div class="table-toolbar"><div class="segmented"><button data-filter="all" class="${!watchOnly ? 'active' : ''}">全部標的</button><button data-filter="watch" class="watchlist-toggle ${watchOnly ? 'active' : ''}">${icon('star')} 我的關注</button></div><select id="sector-filter" aria-label="產業篩選"><option value="all">所有產業</option>${[...new Set(STOCKS.map(st => st.sector))].map(s => `<option value="${s}" ${sector === s ? 'selected' : ''}>${s}</option>`).join('')}</select><div class="search-box">${icon('search')}<input id="stock-search" type="search" placeholder="搜尋名稱 / 代號" aria-label="搜尋股票" value="${esc(query)}"></div></div><div id="stock-table" class="table-container"></div></section>
       <section class="chart-panel" data-market-block="chart" tabindex="-1"><div class="panel-header"><div class="stock-identity"><div><h2>${st.name}</h2><p>${st.id} · ${st.sector} · 收盤行情</p></div></div><button class="star ${state.watchlist.includes(st.id) ? 'on' : ''}" data-watch="${st.id}" aria-label="${state.watchlist.includes(st.id) ? '移出' : '加入'}關注清單">${icon('star')}</button></div><div class="chart-top"><div><div class="stock-price-row"><span class="stock-price">${money(m.price, 2)}</span><span class="change-pill ${change >= 0 ? 'positive-bg' : 'negative-bg'}">${change > 0 ? '▲ ' : change < 0 ? '▼ ' : ''}${percent(change)}</span></div><small>收盤價 · TWD</small></div><div class="chart-tools"><div class="segmented" aria-label="圖表期間">${[[7, '1 週'], [30, '1 月'], [90, '全部']].map(([r, label]) => `<button data-range="${r}" class="${range === r ? 'active' : ''}" aria-pressed="${range === r}">${label}</button>`).join('')}</div><div class="segmented" aria-label="圖表類型"><button data-chart="candle" class="${chartType === 'candle' ? 'active' : ''}" aria-pressed="${chartType === 'candle'}">K 線</button><button data-chart="line" class="${chartType === 'line' ? 'active' : ''}" aria-pressed="${chartType === 'line'}">走勢</button></div></div></div>${chartLegend()}<div class="chart-wrap">${chartSvg()}</div><div class="chart-caption"><span>開盤 <b>${money(c.open, 2)}</b>　最高 <b>${money(c.high, 2)}</b>　最低 <b>${money(c.low, 2)}</b></span><span class="chart-legend"><i></i> ${chartType === 'candle' ? '紅漲 · 綠跌' : '每日收盤價'}</span></div>${renderStockContext(st)}</section>
@@ -405,9 +404,3 @@ function applyClassroom(payload) {
   renderWithDrafts();
 }
 function classroomStatus(tick=false) { updateClockUI(); if(tick)return; updateSaveStatus(); updateClassBanner(); if(view==='classroom') renderWithDrafts(); else if(view==='market') updateQuote(); }
-
-function renderTicker() {
-  const benchmarkMove = changePercent(state, '0050');
-  const companyMoves = STOCKS.filter(stock => !stock.etf).map(stock => changePercent(state, stock.id));
-  $('#ticker').innerHTML = `<span>市場摘要</span><span>未來 50 ETF <strong class="${signClass(benchmarkMove)}">${percent(benchmarkMove)}</strong></span><span>上漲 ${companyMoves.filter(move => move > 0).length} 檔</span><span>下跌 ${companyMoves.filter(move => move < 0).length} 檔</span>`;
-}

@@ -54,15 +54,11 @@ body { background: var(--bg); color: var(--text); }
 .session-buttons { display: flex; gap: 8px; }
 .session-buttons .button { min-height: 40px; padding: 8px 12px; white-space: nowrap; }
 .day-countdown { color: var(--muted); font-size: .81rem; min-width: 0; padding: 0; background: none; }
-.ticker {
-  display: flex; align-items: center; gap: 20px; min-height: 29px; padding: 4px max(24px, calc((100% - 1512px)/2));
-  color: var(--muted); background: transparent; border-color: var(--line); font-size: .8rem;
-}
-.ticker > span:first-child { color: var(--text); font-weight: 750; }
 main { max-width: 1560px; margin-inline: auto; padding: 18px 24px 16px; }
 .page-heading { margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding: 0 0 10px; }
 .page-heading h1 { font: 800 clamp(1.7rem, 3vw, 2.55rem)/1.1 var(--serif); letter-spacing: -.035em; margin: 0; }
 .page-heading .text-button { font-size: .875rem; }
+.page-heading.is-compact { display: contents; }
 .button, dialog { border-radius: 5px; }
 .primary, .primary:hover { background: var(--mint); color: #fff; }
 .primary:hover { background: #1a4936; }
@@ -82,12 +78,10 @@ input::placeholder { color: var(--muted); }
 .panel { background: var(--panel); border-color: var(--line); border-radius: var(--radius); }
 .panel-header h2 { color: var(--text); }
 .chart-panel, .market-quotes { min-width: 0; }
-.market-brief, .guide-strip {
+.guide-strip {
   display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center;
   border-bottom: 1px solid var(--line); padding: 9px 0 12px; margin-bottom: 14px; font-size: .89rem;
 }
-.market-brief > span:not(.brief-label) { color: var(--muted); }
-.brief-label { color: var(--orange); border-left: 3px solid #c46b3c; padding-left: 8px; font-weight: 750; }
 .guide-strip { padding: 9px 11px; justify-content: space-between; margin-bottom: 8px; background: #eceee1; border-bottom: 0; }
 .guide-strip p { margin: 0; }
 .guide-strip p strong { margin-right: 6px; color: var(--mint); }
@@ -232,10 +226,9 @@ dialog { background: var(--panel); color: var(--text); border-color: #96aa9b; }
   #day-progress { width: 100%; margin-top: 5px; }
   .session-control { justify-content: space-between; flex-wrap: nowrap; gap: 6px; }
   .session-buttons .button { font-size: .79rem; min-height: 36px; padding: 5px 8px; }
-  .ticker { display: none; }
   main { padding: 15px 13px; }
   .page-heading h1 { margin: 0; }
-  .market-brief, .guide-strip { margin-bottom: 8px; }
+  .guide-strip { margin-bottom: 8px; }
   .market-panes { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; margin-bottom: 12px; }
   .market-panes button[aria-pressed=true] { background: var(--mint); color: white; }
   .market-layout { display: block; }
