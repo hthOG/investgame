@@ -24,7 +24,7 @@ export function renderReports(state, stocks, id) {
   const format = (key, n) => key === 'eps' ? n.toFixed(2) : key === 'margin' ? `${(n * 100).toFixed(1)}%` : number.format(n);
   const announcement = released ? `第 ${report.day} 日公布` : `預計第 ${report.day} 日公布`;
   const status = released
-    ? `<strong>EPS ${report.result}</strong><span>${historical ? '既有存檔補列財報，歷史價格保留。' : dayReturn === null ? '' : `公告日收盤漲跌 ${signed(dayReturn)}`}</span><p>${report.note}</p>`
+    ? `<strong>${announcement}</strong><span>${historical ? '既有存檔補列財報，歷史價格保留。' : dayReturn === null ? '' : `公告日收盤漲跌 ${signed(dayReturn)}`}</span>`
     : `<strong>${announcement}</strong><span>本季實際數字於公告後揭露</span>`;
   const calendar = [...companies].sort((a, b) => REPORTS[a.id].day - REPORTS[b.id].day)
     .map(company => {
@@ -34,7 +34,7 @@ export function renderReports(state, stocks, id) {
   return `<div class="wide-layout reports-layout">
     <section class="panel">
       <div class="panel-header report-header"><label class="sr-only" for="report-company">公司</label><select id="report-company">${companies.map(company => `<option value="${company.id}" ${company.id === stock.id ? 'selected' : ''}>${company.id} ${company.name}</option>`).join('')}</select><button class="button secondary" data-select="${stock.id}">查看行情</button></div>
-      <div class="panel-body report-status"><div>${status}</div><div><span>市場預期 EPS</span><strong>${report.expectedEps.toFixed(2)} 元</strong></div></div>
+      <div class="panel-body report-status"><div>${status}</div></div>
       <div class="table-container"><table class="report-table"><caption>金額為新臺幣百萬元，EPS 為元／股</caption>
         <thead><tr><th scope="col">科目</th><th scope="col" class="right">上季</th><th scope="col" class="right">本季</th></tr></thead>
         ${rows.map(([title, metrics]) => `<tbody><tr><th class="report-section" colspan="3" scope="rowgroup">${title}</th></tr>${metrics.map(([label, key]) => `<tr><th scope="row">${label}</th><td class="right">${format(key, report.previous[key])}</td><td class="right${released ? '' : ' neutral'}">${released ? format(key, report.current[key]) : '—'}</td></tr>`).join('')}</tbody>`).join('')}

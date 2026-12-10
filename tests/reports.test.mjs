@@ -26,10 +26,15 @@ test('public news and financial statement values are released on the same day', 
   for (let day = 0; day <= 60; day++) {
     for (const e of FINANCIAL_EVENTS) {
       const published = day >= e.day;
-      assert.equal(news(s).filter(item => item.report && item.id === e.id).length, Number(published));
+      const articles = news(s).filter(item => item.report && item.id === e.id);
+      assert.equal(articles.length, Number(published));
+      if (published) assert.ok(articles[0].body.includes('公告前模擬法人共識'));
       const html = renderReports(s, STOCKS, e.id);
-      assert.ok(html.includes(REPORTS[e.id].previous.eps.toFixed(2)));
-      assert.equal(html.includes(REPORTS[e.id].note), published);
+      const report = REPORTS[e.id];
+      const epsRow = html.match(/每股盈餘（EPS）<\/th>(.*?)<\/tr>/)?.[1];
+      assert.ok(epsRow.includes(`>${report.previous.eps.toFixed(2)}</td>`));
+      assert.ok(epsRow.endsWith(published ? `>${report.current.eps.toFixed(2)}</td>` : '>—</td>'));
+      assert.doesNotMatch(html, /市場預期|法人共識/);
       assert.equal(html.includes('公告日收盤漲跌'), published);
       assert.equal(html.includes('本季實際數字於公告後揭露'), !published);
     }

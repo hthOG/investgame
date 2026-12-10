@@ -35,7 +35,7 @@ export function reportEvents(stocks) {
   return stocks.filter(stock => REPORTS[stock.id]).map(stock => {
     const report = REPORTS[stock.id];
     return { id: stock.id, day: report.day, change: report.change, category: '財報公告', report: true,
-      title: `${stock.name}公布本季財報，EPS ${report.result}`,
-      body: `上季 EPS ${report.previous.eps.toFixed(2)} 元，本季 ${report.current.eps.toFixed(2)} 元，市場預期 ${report.expectedEps.toFixed(2)} 元。${report.note}` };
+      title: `${stock.name}公布本季財報，EPS ${report.current.eps.toFixed(2)} 元`,
+      body: `上季 EPS 為 ${report.previous.eps.toFixed(2)} 元。公告後的市場解讀顯示，本季 EPS ${report.result}（公告前模擬法人共識 ${report.expectedEps.toFixed(2)} 元）。${report.note}` };
   });
 }
