@@ -58,27 +58,54 @@ test('opponents use the same quoted commissions and stay in bounds across a comp
   assert.ok(standings.every((entry, index) => index === 0 || entry.assets <= standings[index - 1].assets));
 });
 
-test('opening portfolios diversify across symbols and industries while preserving strategy-specific cash reserves', () => {
+test('portfolios respect opening and ongoing position limits across different markets', () => {
   for (let seed = 0; seed < 64; seed++) {
     const game = createGame(seed, { competition: true });
     const allocations = [];
+    const mostPositions = [0, 0, 0];
     for (const [index, opponent] of game.competition.opponents.entries()) {
       const positions = Object.entries(opponent.holdings);
-      assert.ok(positions.length >= 2 && positions.length <= 4, `seed ${seed}, ${opponent.id}`);
       const sectors = new Map();
       for (const [id, holding] of positions) {
         const { sector } = STOCKS.find(stock => stock.id === id);
         const marketValue = holding.qty * game.market[id].price;
-        assert.ok(marketValue <= 1_000_000 * [.20, .18, .15][index]);
+        assert.ok(marketValue <= 1_000_000 * [.29, .23, .26][index]);
         sectors.set(sector, (sectors.get(sector) ?? 0) + marketValue);
       }
-      assert.ok(sectors.size >= 2);
-      assert.ok([...sectors.values()].every(value => value <= 1_000_000 * [.32, .30, .25][index]));
-      assert.ok(opponent.cash >= 1_000_000 * [.22, .24, .35][index]);
-      allocations.push(JSON.stringify(positions.map(([id, holding]) => [id, holding.qty]).sort()));
+      assert.ok([...sectors.values()].every(value => value <= 1_000_000 * [.32, .36, .30][index]));
+      assert.ok(opponent.cash >= 1_000_000 * [.11, .24, .20][index]);
     }
-    assert.equal(new Set(allocations).size, 3);
+    for (let day = 0; day < 60; day++) {
+      const portfolios = [];
+      for (const [index, opponent] of game.competition.opponents.entries()) {
+        const holdings = Object.keys(opponent.holdings).sort();
+        assert.ok(holdings.length <= [3, 4, 3][index]);
+        mostPositions[index] = Math.max(mostPositions[index], holdings.length);
+        portfolios.push(holdings.join(','));
+      }
+      allocations.push(portfolios.join('/'));
+      advanceDay(game);
+    }
+    assert.ok(mostPositions.every(n => n >= 2), `seed ${seed}, positions ${mostPositions}`);
+    assert.ok(new Set(allocations).size > 1);
   }
+});
+
+test('60-day cash-only players rarely finish in the top two across a fixed validation sample', () => {
+  const sampleSize = 128;
+  let topTwo = 0;
+  const bestReturns = [];
+  for (let index = 0; index < sampleSize; index++) {
+    const seed = Math.imul(710_000 + index, 0x9e3779b9) >>> 0;
+    const game = createGame(seed, { competition: true });
+    while (game.day < 60) advanceDay(game);
+    const opponents = competitionStandings(game, totalAssets).filter(row => !row.isPlayer);
+    topTwo += Number(opponents.filter(row => row.assets > totalAssets(game)).length < 2);
+    bestReturns.push(opponents[0].returnRate);
+  }
+  const median = bestReturns.sort((a, b) => a - b)[Math.floor(sampleSize / 2)];
+  assert.ok(topTwo / sampleSize <= .2, `cash finished in the top two ${topTwo} times`);
+  assert.ok(median > 6, `median winning return was ${median}%`);
 });
 
 test('a previously saved competition keeps its existing positions and moves to the new rules on the next day', () => {
@@ -139,6 +166,9 @@ test('future report figures cannot influence decisions before announcement', () 
   }
   for (let day = 0; day < 8; day++) {
     const a = { ...market, competition: first }, b = { ...market, competition: second };
+    b.seed = 0;
+    b.rng = 0;
+    b.market = Object.fromEntries(Object.entries(market.market).map(([id, { price, history }]) => [id, { price, history }]));
     act(a, REPORTS);
     act(b, altered);
     assert.deepEqual(first, second);

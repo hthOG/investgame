@@ -4,11 +4,15 @@ const STARTING_CASH = 1_000_000;
 const MAX_SHARES = 10_000_000;
 const MAX_POSITIONS = 4;
 const round = value => Math.round(value * 100) / 100;
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
 const STRATEGIES = [
-  { id: 'trend', name: '趨勢交易員', target: .20, sectorCap: .32, cashReserve: .22 },
-  { id: 'value', name: '價值投資員', target: .18, sectorCap: .30, cashReserve: .24 },
-  { id: 'swing', name: '波段交易員', target: .15, sectorCap: .25, cashReserve: .35 },
+  { id: 'trend', name: '趨勢交易員', positions: 3, target: .29, sectorCap: .32,
+    cashReserve: .11, entry: .0025, exit: -.0023, minHold: 2, stop: -.085 },
+  { id: 'value', name: '價值投資員', positions: 4, target: .23, sectorCap: .36,
+    cashReserve: .24, entry: .0032, exit: -.0023, minHold: 3, stop: -.09 },
+  { id: 'swing', name: '波段交易員', positions: 3, target: .26, sectorCap: .30,
+    cashReserve: .20, entry: .0025, exit: -.0011, minHold: 2, stop: -.07 },
 ];
 
 export function createCompetition() {
@@ -33,20 +37,16 @@ function accountValue(account, market) {
 }
 
 function metrics(market) {
-  const closes = market.history.map(candle => candle.close);
-  const current = closes.at(-1);
-  const average = count => {
-    const recent = closes.slice(-count);
-    return recent.reduce((sum, close) => sum + close, 0) / recent.length;
-  };
+  const closes = market.history.slice(-19).map(candle => candle.close);
+  const current = closes.at(-1), range = closes.slice(-11, -1);
+  // Limit the contribution of a single gap to the trend estimate.
+  const returns = closes.slice(1).reverse().map((price, index) =>
+    clamp(Math.log(price / closes.at(-2 - index)), -.019, .019));
+  const average = (start, count) => returns.slice(start, start + count).reduce((sum, value) => sum + value, 0) / count;
   return {
-    current,
-    ma5: average(5),
-    ma10: average(10),
-    ma20: average(20),
-    return1: current / closes.at(-2) - 1,
-    return5: current / closes.at(-6) - 1,
-    return20: current / closes.at(-21) - 1,
+    current, today: returns[0], yesterday: returns[1], twoDaysAgo: returns[2],
+    recent: average(1, 4), prior: average(5, 5), older: average(10, 8),
+    rangePosition: Math.log(current / Math.sqrt(Math.min(...range) * Math.max(...range))),
   };
 }
 
@@ -56,37 +56,27 @@ function reportAtDay(game, report) {
   return isNewRelease && game.day >= report.day ? report.current : report.previous;
 }
 
-function rankCandidates(strategy, signals) {
-  const candidates = signals.map(({ stock, price, financial }) => {
-    if (strategy === 'trend') {
-      if (price.ma5 < price.ma20 * .99 || price.current < price.ma10 * .99 || price.return5 < -.008) return null;
-      const confirmed = price.ma5 > price.ma20 && price.current > price.ma10 && price.return5 >= .012;
-      return { stock, score: price.return5 * .65 + price.return20 * .35, strength: confirmed ? 1 : .55 };
-    }
-    if (strategy === 'value') {
-      if (!financial || financial.eps <= 0 || financial.equity <= 0 || financial.freeCash <= 0 ||
-          price.current > price.ma20 * 1.04 || price.return5 < -.065) return null;
-      const yieldScore = financial.eps * 4 / price.current;
-      const cashFlowMargin = financial.freeCash / Math.max(1, financial.revenue);
-      const score = yieldScore + Math.min(.06, cashFlowMargin * .4) - Math.max(0, price.return20) * .15;
-      return { stock, score, strength: price.current <= price.ma20 && cashFlowMargin >= .025 ? 1 : .7 };
-    }
-    const discount = 1 - price.current / price.ma10;
-    if (discount < -.002 || price.return1 < -.014 || price.return5 > .004) return null;
-    const rebound = price.return1 >= 0 && price.return5 <= -.008;
-    return { stock, score: discount + Math.max(0, price.return1), strength: rebound ? 1 : .6 };
-  });
-  return candidates.filter(Boolean).sort((a, b) => b.score - a.score || a.stock.id.localeCompare(b.stock.id));
+function priceSignal(strategy, { today, yesterday, twoDaysAgo, recent, prior, older, rangePosition }) {
+  if (strategy === 'trend') {
+    return .85 * today + .20 * yesterday - .20 * twoDaysAgo + .55 * (prior - recent)
+      + .05 * older - .02 * rangePosition;
+  }
+  if (strategy === 'value') {
+    return .35 * today + .05 * yesterday - .25 * twoDaysAgo - .04 * recent
+      + .50 * prior + .02 * older - .065 * rangePosition;
+  }
+  return .50 * today + .15 * yesterday - .20 * recent + .30 * prior - .13 * rangePosition;
 }
 
-function shouldSell(strategy, holding, { price, financial }) {
-  const profit = price.current * holding.qty / holding.cost - 1;
-  if (strategy === 'trend') return profit < -.08 || (price.current < price.ma10 * .985 && price.ma5 < price.ma10);
-  if (strategy === 'value') return financial?.eps < 0 || profit < -.12 || (profit > .12 && price.return5 < 0);
-  return profit < -.065 || profit > .045 || (profit > .01 && price.current >= price.ma10);
+function valueScore(financial, price) {
+  if (!financial || financial.eps <= 0 || financial.equity <= 0 || financial.freeCash <= 0) return null;
+  const earningsYield = financial.eps * 4 / price;
+  const cashFlowMargin = financial.freeCash / financial.revenue;
+  const debtRatio = financial.liabilities / financial.assets;
+  return clamp(.045 * earningsYield + .035 * cashFlowMargin - .002 * debtRatio, -.003, .005);
 }
 
-function executeOrder(opponent, order) {
+function executeOrder(opponent, order, day) {
   const holding = opponent.holdings[order.id] ?? { qty: 0, cost: 0 };
   const buy = order.side === 'buy';
   const cash = round(opponent.cash + (buy ? -order.total : order.total));
@@ -94,7 +84,7 @@ function executeOrder(opponent, order) {
   const qty = holding.qty + (buy ? order.qty : -order.qty);
   if (qty) {
     const cost = buy ? holding.cost + order.total : holding.cost * (qty / holding.qty);
-    opponent.holdings[order.id] = { qty, cost: round(cost) };
+    opponent.holdings[order.id] = { qty, cost: round(cost), openedDay: holding.openedDay ?? day };
   } else {
     delete opponent.holdings[order.id];
   }
@@ -107,44 +97,49 @@ function executeOrder(opponent, order) {
 export function advanceCompetition(game, { stocks, quote, maxBuy, reports }) {
   const competition = game.competition;
   if (!competition || game.day >= 60 || game.day <= competition.lastDay) return;
-  const signals = stocks.map(stock => ({
-    stock, price: metrics(game.market[stock.id]), financial: reportAtDay(game, reports?.[stock.id]),
-  }));
+  const signals = stocks.map(stock => {
+    const price = metrics(game.market[stock.id]);
+    return { stock, price, value: valueScore(reportAtDay(game, reports?.[stock.id]), price.current) };
+  });
   for (const [index, opponent] of competition.opponents.entries()) {
     const strategy = STRATEGIES[index];
     const actions = [], sold = new Set();
+    const candidates = signals.map(signal => ({ ...signal, momentum: priceSignal(strategy.id, signal.price) }));
     const date = game.day ? `第 ${game.day} 日` : '準備日';
     const placeOrder = (stock, side, qty) => {
-      if (!executeOrder(opponent, quote(game, stock.id, side, qty))) return false;
+      if (!executeOrder(opponent, quote(game, stock.id, side, qty), game.day)) return false;
       actions.push(`${date} · ${side === 'buy' ? '買進' : '賣出'} ${stock.name} ${qty.toLocaleString('en-US')} 股`);
       return true;
     };
     const equity = accountValue(opponent, game.market);
-    for (const signal of signals) {
-      const { stock, price } = signal;
+    for (const { stock, price, value, momentum } of candidates) {
       const holding = opponent.holdings[stock.id];
       if (!holding) continue;
-      const overweight = holding.qty * price.current > equity * (strategy.target + .04);
-      const qty = shouldSell(strategy.id, holding, signal) ? holding.qty
+      const overdue = holding.openedDay === undefined || game.day - holding.openedDay >= strategy.minHold;
+      const returnRate = holding.qty * price.current / holding.cost - 1;
+      const exit = returnRate < strategy.stop || (strategy.id === 'value' && value === null)
+        || (overdue && momentum < strategy.exit);
+      const overweight = holding.qty * price.current > equity * (strategy.target + .12);
+      const qty = exit ? holding.qty
         : overweight ? Math.ceil(holding.qty - equity * strategy.target / price.current) : 0;
       if (qty && placeOrder(stock, 'sell', qty)) sold.add(stock.id);
     }
 
     const buyingEquity = accountValue(opponent, game.market);
-    const buyList = rankCandidates(strategy.id, signals).filter(({ stock }) => !sold.has(stock.id));
-    for (const [rank, { stock, strength }] of buyList.entries()) {
-      const holding = opponent.holdings[stock.id];
-      if (!holding && Object.keys(opponent.holdings).length >= MAX_POSITIONS) continue;
-      const price = game.market[stock.id].price;
+    const buyList = candidates
+      .filter(({ stock, value, momentum }) => !opponent.holdings[stock.id] && !sold.has(stock.id)
+        && momentum >= strategy.entry && (strategy.id !== 'value' || value !== null))
+      .map(candidate => ({ ...candidate, score: candidate.momentum + (strategy.id === 'value' ? candidate.value : 0) }))
+      .sort((a, b) => b.score - a.score || a.stock.id.localeCompare(b.stock.id));
+    for (const { stock, momentum } of buyList) {
+      if (Object.keys(opponent.holdings).length >= strategy.positions) break;
       const sectorValue = stocks.filter(item => item.sector === stock.sector).reduce((value, item) =>
         value + (opponent.holdings[item.id]?.qty ?? 0) * game.market[item.id].price, 0);
-      // Allocate smaller positions when the signal is weaker or ranks lower.
-      const target = buyingEquity * strategy.target * strength * Math.max(.7, 1 - rank * .08);
-      const budget = Math.min(target - (holding?.qty ?? 0) * price,
+      const strength = clamp(.86 + 30 * (momentum - strategy.entry), .86, 1);
+      const budget = Math.min(buyingEquity * strategy.target * strength,
         buyingEquity * strategy.sectorCap - sectorValue, opponent.cash - buyingEquity * strategy.cashReserve);
-      // Small weight changes are cheaper to leave alone than to trade each day.
-      if (budget < Math.max(100, buyingEquity * .035)) continue;
-      const qty = Math.min(MAX_SHARES - (holding?.qty ?? 0), maxBuy({ cash: budget, market: game.market }, stock.id));
+      if (budget < buyingEquity * .08) continue;
+      const qty = maxBuy({ cash: budget, market: game.market }, stock.id);
       if (qty > 0) placeOrder(stock, 'buy', qty);
     }
     if (actions.length) {
@@ -190,7 +185,9 @@ export function validCompetition(competition, day, market) {
       Object.keys(opponent.holdings).length <= MAX_POSITIONS &&
       Object.entries(opponent.holdings).every(([id, holding]) =>
         /^\d{4}$/.test(id) && (!market || Object.hasOwn(market, id)) && holding && Number.isSafeInteger(holding.qty) && holding.qty > 0 &&
-        holding.qty <= MAX_SHARES && Number.isFinite(holding.cost) && holding.cost > 0);
+        holding.qty <= MAX_SHARES && Number.isFinite(holding.cost) && holding.cost > 0 &&
+        (holding.openedDay === undefined || (Number.isInteger(holding.openedDay) &&
+          holding.openedDay >= 0 && holding.openedDay <= competition.lastDay)));
   });
 }
 
