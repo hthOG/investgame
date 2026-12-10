@@ -47,6 +47,7 @@ let soloGame = state, selectedStudent = '', activeClassKey = '';
 const classroom = new ClassroomClient({ onUpdate: applyClassroom, onStatus: classroomStatus });
 let reportCompany = '2801', marketPane = 'quotes', introStep = -1;
 let chartInspection = null;
+let equityInspection = null;
 let equityObserver;
 try { if (!restored && !classroom.active && !localStorage.getItem('future-exchange-intro-v1')) introStep = 0; } catch { /* Optional UI preference. */ }
 const infoViews = ['news', 'reports', 'intel'];
@@ -137,6 +138,7 @@ function renderStats() {
 function render() {
   equityObserver?.disconnect();
   equityObserver = undefined;
+  if (view !== 'portfolio') equityInspection = null;
   const meta = viewMeta[view];
   renderNav(); renderIntro();
   $('#breadcrumb').textContent = meta[0]; $('#page-title').textContent = view === 'classroom' && classroom.role === 'teacher' ? '主辦模式' : meta[0];
@@ -180,6 +182,14 @@ function chartSvg() {
   <g class="candle-marker" aria-hidden="true" visibility="hidden"><line y1="${top}" y2="${h - 25}"/><circle r="4"/></g>`;
   return svg + '</svg>';
 }
+function chartPointerPosition(svg, event) {
+  const transform = svg.getScreenCTM();
+  if (!transform) return null;
+  const point = svg.createSVGPoint();
+  point.x = event.clientX;
+  point.y = event.clientY;
+  return point.matrixTransform(transform.inverse());
+}
 function bindCandleInspection() {
   const wrap = $('#market-chart');
   const svg = wrap.querySelector('svg');
@@ -192,7 +202,6 @@ function bindCandleInspection() {
   const dayLabel = tip.querySelector('strong');
   const priceLabels = tip.querySelectorAll('dd');
   const live = wrap.querySelector('[aria-live]');
-  const point = svg.createSVGPoint();
   const limits = Object.fromEntries(['x', 'y', 'width', 'height'].map(name => [name, Number(hit.getAttribute(name))]));
   const stockId = selected;
   let activeIndex = -1;
@@ -229,11 +238,8 @@ function bindCandleInspection() {
   }
 
   function pointAt(event) {
-    const transform = svg.getScreenCTM();
-    if (!transform) return;
-    point.x = event.clientX;
-    point.y = event.clientY;
-    const p = point.matrixTransform(transform.inverse());
+    const p = chartPointerPosition(svg, event);
+    if (!p) return;
     if (p.x < limits.x || p.x > limits.x + limits.width || p.y < limits.y || p.y > limits.y + limits.height) {
       if (event.pointerType === 'mouse' && chartInspection?.input === 'mouse') clear();
       return;
@@ -261,7 +267,7 @@ function bindCandleInspection() {
     show(Math.max(0, Math.min(candles.length - 1, next)), 'keyboard');
   });
 
-  wrap.addEventListener('dismiss-candle', clear);
+  wrap.addEventListener('dismiss-chart', clear);
   if (chartInspection?.stockId === stockId) {
     const index = candles.findIndex(candle => candle.day === chartInspection.day);
     if (index >= 0) show(index, chartInspection.input);
@@ -382,25 +388,114 @@ function equityChart(width) {
   });
   const tickCount = Math.min(last + 1, Math.max(2, Math.min(8, Math.floor((right - left) / 65) + 1)));
   const dayTicks = Array.from({ length: tickCount }, (_, i) => Math.round(i / Math.max(tickCount - 1, 1) * last));
-  const points = values.map((value, day) => `${x(day)},${y(value)}`).join(' ');
-  return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="準備日至第 ${last} 交易日的總資產，最新 ${money(values.at(-1))} 元">
+  const points = values.map((value, day) => ({ x: x(day), y: y(value) }));
+  const svg = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${last ? `準備日至第 ${last} 交易日` : '準備日'}的總資產，最新 ${money(values.at(-1), 2)} 元">
     <text x="${left}" y="12">總資產（萬元）</text>
     ${axes.join('')}
     <path class="equity-axes" d="M${left} ${top}V${bottom}H${right}"/>
     ${dayTicks.map(day => `<text x="${x(day)}" y="${bottom + 23}" text-anchor="middle">${day === 0 ? '準備日' : `第 ${day} 日`}</text>`).join('')}
-    <polyline class="equity-line" points="${points}"/>
+    <polyline class="equity-line" points="${points.map(point => `${point.x},${point.y}`).join(' ')}"/>
     ${last <= 10 ? values.map((value, day) => `<circle class="equity-dot" cx="${x(day)}" cy="${y(value)}" r="${day === last ? 4 : 2.5}"/>`).join('') : `<circle class="equity-dot" cx="${x(last)}" cy="${y(values.at(-1))}" r="4"/>`}
+    <g class="equity-marker" visibility="hidden" aria-hidden="true">
+      <line y1="${top}" y2="${bottom}"/><circle r="4"/>
+    </g>
+    <rect class="equity-hit-area" x="${left - 7}" y="${top}" width="${right - left + 14}" height="${bottom - top}" fill="transparent" aria-hidden="true"/>
   </svg>`;
+  return { svg, values, points, left, right, top, bottom };
 }
 function mountEquityChart() {
   const container = $('.equity-plot');
   if (!container) return;
+  container.id = 'equity-chart';
+  container.tabIndex = 0;
+  container.setAttribute('role', 'region');
+  container.setAttribute('aria-label', '資產走勢');
+  container.setAttribute('aria-describedby', 'equity-help');
+  container.innerHTML = `<div class="equity-graphic"></div>
+    <div class="equity-tooltip" hidden aria-hidden="true"><strong></strong><dl><dt>總資產</dt><dd></dd></dl></div>
+    <span id="equity-help" class="sr-only">用滑鼠指向或手指點選，也可用左右方向鍵查看各交易日。</span>
+    <span class="sr-only" aria-live="polite"></span>`;
+  const graphic = container.querySelector('.equity-graphic');
+  const tip = container.querySelector('.equity-tooltip');
+  const dayLabel = tip.querySelector('strong'), totalLabel = tip.querySelector('dd');
+  const live = container.querySelector('[aria-live]');
+  let chart, svg, marker, line, dot;
   let lastWidth = 0;
+
+  function show(day, input) {
+    const point = chart?.points[day];
+    if (!point) return;
+    const date = day ? `第 ${day} 交易日` : '準備日';
+    const total = money(chart.values[day], 2);
+    dayLabel.textContent = date;
+    totalLabel.textContent = `$${total}`;
+    tip.classList.toggle('tip-right', point.x < (chart.left + chart.right) / 2);
+    tip.hidden = false;
+    line.setAttribute('x1', point.x);
+    line.setAttribute('x2', point.x);
+    dot.setAttribute('cx', point.x);
+    dot.setAttribute('cy', point.y);
+    marker.setAttribute('visibility', 'visible');
+    if (input === 'keyboard') live.textContent = `${date}，總資產 ${total} 元`;
+    equityInspection = { day, input };
+  }
+
+  function clear() {
+    tip.hidden = true;
+    marker?.setAttribute('visibility', 'hidden');
+    live.textContent = '';
+    equityInspection = null;
+  }
+
+  function pointAt(event) {
+    const point = svg && chartPointerPosition(svg, event);
+    if (!point) return;
+    const { left, right, top, bottom, values } = chart;
+    if (point.x < left - 7 || point.x > right + 7 || point.y < top || point.y > bottom) {
+      if (event.pointerType === 'mouse' && equityInspection?.input === 'mouse') clear();
+      return;
+    }
+    const fraction = Math.max(0, Math.min(1, (point.x - left) / (right - left)));
+    const day = Math.round(fraction * (values.length - 1));
+    const input = event.pointerType === 'mouse' ? 'mouse' : 'touch';
+    if (equityInspection?.day !== day || equityInspection.input !== input) show(day, input);
+  }
+
+  graphic.addEventListener('pointerdown', pointAt);
+  graphic.addEventListener('pointermove', event => {
+    if (event.pointerType === 'mouse' || event.buttons === 1) pointAt(event);
+  });
+  graphic.addEventListener('pointerleave', () => { if (equityInspection?.input === 'mouse') clear(); });
+  graphic.addEventListener('pointercancel', () => { if (equityInspection?.input === 'touch') clear(); });
+  container.addEventListener('focus', () => {
+    if (chart && container.matches(':focus-visible')) show(equityInspection?.day ?? chart.values.length - 1, 'keyboard');
+  });
+  container.addEventListener('blur', () => { if (equityInspection?.input === 'keyboard') clear(); });
+  container.addEventListener('keydown', event => {
+    const { key } = event;
+    if (!chart || !['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Escape'].includes(key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (key === 'Escape') return clear();
+    const last = chart.values.length - 1;
+    const current = equityInspection?.day ?? last;
+    const next = key === 'Home' ? 0 : key === 'End' ? last : current + (key === 'ArrowLeft' ? -1 : 1);
+    show(Math.max(0, Math.min(last, next)), 'keyboard');
+  });
+  container.addEventListener('dismiss-chart', clear);
+
   const update = () => {
     const width = container.clientWidth;
     if (width > 0 && width !== lastWidth) {
       lastWidth = width;
-      container.innerHTML = equityChart(width);
+      chart = equityChart(width);
+      graphic.innerHTML = chart.svg;
+      svg = graphic.querySelector('svg');
+      marker = svg.querySelector('.equity-marker');
+      line = marker.querySelector('line');
+      dot = marker.querySelector('circle');
+      if (equityInspection && chart.points[equityInspection.day]) show(equityInspection.day, equityInspection.input);
+      else clear();
     }
   };
   update();
@@ -556,8 +651,8 @@ document.addEventListener('click', async e => {
   }
 });
 document.addEventListener('pointerdown', event => {
-  const chart = $('#market-chart');
-  if (chart && !chart.contains(event.target)) chart.dispatchEvent(new Event('dismiss-candle'));
+  const chart = $('#market-chart, #equity-chart');
+  if (chart && !chart.contains(event.target)) chart.dispatchEvent(new Event('dismiss-chart'));
 });
 document.addEventListener('input', e => { if (e.target.id === 'quantity') updateQuote(); if (e.target.id === 'stock-search') { query = e.target.value; renderTable(); } });
 document.addEventListener('change', e => {

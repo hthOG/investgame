@@ -116,23 +116,23 @@ input::placeholder { color: var(--muted); }
 .indicator-legend .volume-label { color: var(--muted); }
 .chart-wrap { height: auto; padding: 0; }
 .chart-wrap .price-chart { width: 100%; height: auto; min-height: 190px; overflow: visible; touch-action: pan-y pinch-zoom; }
-.candle-hit-area { cursor: crosshair; }
-.candle-marker { pointer-events: none; }
-.candle-marker line { stroke: #63766b; stroke-width: 1; stroke-dasharray: 3 3; }
-.candle-marker circle { fill: var(--panel); stroke: var(--mint); stroke-width: 2; }
-.candle-tooltip {
+:is(.candle-hit-area, .equity-hit-area) { cursor: crosshair; }
+:is(.candle-marker, .equity-marker) { pointer-events: none; }
+:is(.candle-marker, .equity-marker) line { stroke: #63766b; stroke-width: 1; stroke-dasharray: 3 3; }
+:is(.candle-marker, .equity-marker) circle { fill: var(--panel); stroke: var(--mint); stroke-width: 2; }
+:is(.candle-tooltip, .equity-tooltip) {
   position: absolute; z-index: 3; pointer-events: none; inset: .4rem auto auto .45rem;
   min-width: 152px; padding: .5rem .66rem; background: var(--panel);
   color: var(--text); border: 1px solid #aabdb0; border-radius: 5px; box-shadow: 0 2px 8px #20272216;
   font-size: .83rem; line-height: 1.35;
 }
-.candle-tooltip.tip-right { left: auto; right: .45rem; }
-.candle-tooltip strong { display: block; margin-bottom: 4px; font-size: .85rem; }
-.candle-tooltip dl { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; }
-.candle-tooltip dt { color: var(--muted); }
-.candle-tooltip dd { margin: 0; text-align: right; }
-#market-chart:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
-.stock-price, .trade-stock strong, .report-table td, .cost-row strong, .order-total strong, .candle-tooltip dd, .chart-number, .asset-lead strong, .asset-lead dd, .class-code-display, .day-countdown {
+:is(.candle-tooltip, .equity-tooltip).tip-right { left: auto; right: .45rem; }
+:is(.candle-tooltip, .equity-tooltip) strong { display: block; margin-bottom: 4px; font-size: .85rem; }
+:is(.candle-tooltip, .equity-tooltip) dl { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; }
+:is(.candle-tooltip, .equity-tooltip) dt { color: var(--muted); }
+:is(.candle-tooltip, .equity-tooltip) dd { margin: 0; text-align: right; }
+:is(#market-chart, #equity-chart):focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+.stock-price, .trade-stock strong, .report-table td, .cost-row strong, .order-total strong, .candle-tooltip dd, .equity-tooltip dd, .chart-number, .asset-lead strong, .asset-lead dd, .class-code-display, .day-countdown {
   font-family: var(--ui-font); font-variant-numeric: lining-nums tabular-nums;
 }
 input, button, select, dialog { font-family: var(--ui-font); }
@@ -198,8 +198,8 @@ th, td { border-color: var(--line); }
 .portfolio-layout .panel { background: transparent; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
 .portfolio-layout .panel-header, .portfolio-layout .panel-body { padding-inline: 0; }
 .portfolio-layout .history-chart { height: auto; padding-top: 4px; padding-bottom: 15px; }
-.equity-plot { width: min(100%, 1024px); }
-.equity-plot svg { display: block; height: auto; width: 100%; overflow: visible; }
+.equity-plot { position: relative; width: min(100%, 1024px); }
+.equity-plot svg { display: block; height: auto; width: 100%; overflow: visible; touch-action: pan-y pinch-zoom; }
 .equity-plot text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .equity-grid { stroke: var(--line); stroke-dasharray: 3 4; }
 .equity-axes { stroke: #9da89d; fill: none; }
