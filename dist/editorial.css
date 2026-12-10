@@ -205,9 +205,16 @@ th, td { border-color: var(--line); }
 .equity-axes { stroke: #9da89d; fill: none; }
 .equity-line { stroke: var(--mint); stroke-width: 2.2; fill: none; stroke-linejoin: round; }
 .equity-dot { fill: var(--mint); }
-.competition-table th small { display: block; color: var(--muted); font-weight: 400; }
+.competition-table th[scope="row"], .competition-activity strong {
+  color: var(--text);
+  font-size: .98rem;
+  font-weight: 650;
+}
 .competition-table .competition-player { background: var(--green-wash, #e6ebe1); }
 .competition-table td.right { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.competition-activity { align-items: baseline; gap: .75rem; }
+.competition-activity strong { flex: none; }
+.competition-actions { display: grid; gap: .2rem; text-align: right; }
 .equity-start { padding: 5px 0; color: var(--muted); }
 .equity-start strong { color: var(--text); font-size: 1.04rem; }
 .equity-start p { margin: 5px 0 0; }

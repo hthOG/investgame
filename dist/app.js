@@ -580,7 +580,7 @@ function renderCompetition() {
       <thead><tr><th scope="col">名次</th><th scope="col">參賽者</th><th scope="col" class="right">總資產</th><th scope="col" class="right">報酬率</th></tr></thead>
       <tbody>${standings.map(row => `<tr${row.isPlayer ? ' class="competition-player"' : ''}>
         <td>${standings.findIndex(entry => entry.assets === row.assets) + 1}</td>
-        <th scope="row">${esc(row.name)}${row.strategy ? `<small>${esc(row.strategy)}</small>` : ''}</th>
+        <th scope="row">${esc(row.name)}</th>
         <td class="right">$${money(row.assets, 2)}</td><td class="right ${signClass(row.returnRate)}">${percent(row.returnRate)}</td>
       </tr>`).join('')}</tbody>
     </table></div>
@@ -590,7 +590,10 @@ function renderCompetition() {
     </div>
   </section>
   <section class="panel"><div class="panel-header"><h2>對手最近操作</h2></div><div class="panel-body">
-    ${standings.filter(row => !row.isPlayer).map(row => `<div class="allocation-row"><strong>${esc(row.name)}</strong><span>${esc(row.lastAction)}</span></div>`).join('')}
+    ${standings.filter(row => !row.isPlayer).map(row => `<div class="allocation-row competition-activity">
+      <strong>${esc(row.name)}</strong>
+      <div class="competition-actions">${row.lastAction.split('\n').map(action => `<div>${esc(action.split('，', 1)[0])}</div>`).join('')}</div>
+    </div>`).join('')}
   </div></section>`;
 }
 function renderIntel() {
