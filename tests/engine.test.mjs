@@ -8,7 +8,19 @@ test('buy and sell apply minimum commissions and stock transaction tax', () => {
 test('ETF has reduced sell tax and small orders have minimum fee', () => { const s = createGame(42); assert.equal(quote(s, '0050', 'sell', 100).tax, 16); assert.equal(quote(s, '0056', 'buy', 1).fee, 20); });
 test('partial sale preserves remaining weighted cost basis', () => { const s = createGame(2); trade(s, '2801', 'buy', 100); advanceDay(s); trade(s, '2801', 'buy', 200); const basis = s.holdings['2801'].cost; trade(s, '2801', 'sell', 100); assert.equal(s.holdings['2801'].qty, 200); almost(s.holdings['2801'].cost, basis * 2 / 3); });
 test('invalid orders leave the state unchanged', () => { const s = createGame(42); const initial = structuredClone(s); for (const [side, qty] of [['buy', 0], ['buy', -1], ['buy', 1.5], ['buy', NaN], ['buy', Infinity], ['buy', 100000], ['sell', 1]]) assert.throws(() => trade(s, '2801', side, qty)); assert.deepEqual(s, initial); });
-test('maximum affordable order includes minimum fees and never overdraws', () => { for (const stock of STOCKS) { const s = createGame(42); s.cash = 101; const q = maxBuy(s, stock.id); if (q) assert.ok(quote(s, stock.id, 'buy', q).total <= s.cash); assert.ok(quote(s, stock.id, 'buy', q + 1).total > s.cash); } });
+test('maximum affordable order includes fees and stays within the order size limit', () => {
+  const s = createGame(42);
+  for (const stock of STOCKS) {
+    for (const budget of [0, 101, 1_000_000]) {
+      s.cash = budget;
+      const shares = maxBuy(s, stock.id);
+      if (shares) assert.ok(quote(s, stock.id, 'buy', shares).total <= budget);
+      assert.ok(quote(s, stock.id, 'buy', shares + 1).total > budget);
+    }
+  }
+  s.cash = 20_000_000_000;
+  assert.equal(maxBuy(s, '2801'), 10_000_000);
+});
 test('bank transfers preserve total assets; savings interest posts monthly', () => { const s = createGame(42); bank(s, 'save', 100000); assert.equal(totalAssets(s), 1e6); bank(s, 'withdraw', 40000); assert.equal(totalAssets(s), 1e6); forward(s, 20); almost(s.savings, 60060); almost(s.interest, 60); assert.equal(totalAssets(s), 1000060); });
 test('20-day and 40-day deposits mature exactly once with correct interest', () => { const s = createGame(42); bank(s, 'fixed', 100000, 20); bank(s, 'fixed', 200000, 40); assert.equal(totalAssets(s), 1e6); forward(s, 19); assert.equal(s.cash, 700000); advanceDay(s); assert.equal(s.cash, 800400); assert.equal(s.deposits.length, 1); forward(s, 40); assert.equal(s.cash, 1002400); assert.equal(s.interest, 2400); assert.equal(s.deposits.length, 0); });
 test('early cancellation returns only principal and cannot be repeated', () => { const s = createGame(42); bank(s, 'fixed', 100000, 20); const id = s.deposits[0].id; advanceDay(s); cancelDeposit(s, id); assert.equal(s.cash, 1e6); assert.equal(s.interest, 0); assert.throws(() => cancelDeposit(s, id)); });

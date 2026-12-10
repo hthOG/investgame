@@ -2,6 +2,7 @@ import { PATTERN_KEYS, createTechnicalState, nextTechnicalCandle, validTechnical
 import { reportEvents } from './fundamentals.js';
 export const INITIAL_CASH = 1_000_000;
 export const TOTAL_DAYS = 60;
+export const MAX_ORDER_SHARES = 10_000_000;
 export const STOCKS = [
   { id: '2801', name: '晶曜半導體', sector: '半導體', short: '晶', price: 186.5, color: '#a6c6ff', risk: 1.2 },
   { id: '2802', name: '雲端智能', sector: 'AI 科技', short: '雲', price: 128.8, color: '#c4b6ff', risk: 1.4 },
@@ -64,13 +65,22 @@ export function benchmark(s) { return (s.market['0050'].price / s.market['0050']
 export function changePercent(s, id) { const h = s.market[id].history; return (h.at(-1).close / h.at(-2).close - 1) * 100; }
 export function quote(s, id, side, qty) {
   if (!STOCKS.some(st => st.id === id)) throw new Error('請選擇有效的股票。');
-  if (!Number.isSafeInteger(qty) || qty <= 0 || qty > 10_000_000) throw new Error('請輸入有效的正整數股數。');
+  if (!Number.isSafeInteger(qty) || qty <= 0 || qty > MAX_ORDER_SHARES) throw new Error('請輸入有效的正整數股數。');
   if (!['buy', 'sell'].includes(side)) throw new Error('交易方向錯誤。');
   const amount = round(s.market[id].price * qty), fee = Math.max(20, Math.round(amount * .001425));
   const tax = side === 'sell' ? Math.round(amount * (STOCKS.find(st => st.id === id).etf ? .001 : .003)) : 0;
   return { id, side, qty, price: s.market[id].price, amount, fee, tax, total: round(side === 'buy' ? amount + fee : amount - fee - tax) };
 }
-export function maxBuy(s, id) { let q = Math.floor(s.cash / s.market[id].price); while (q > 0 && quote(s, id, 'buy', q).total > s.cash) q--; return q; }
+export function maxBuy(s, id) {
+  let low = 0;
+  let high = Math.min(MAX_ORDER_SHARES, Math.floor(s.cash / s.market[id].price));
+  while (low < high) {
+    const shares = Math.ceil((low + high) / 2);
+    if (quote(s, id, 'buy', shares).total <= s.cash) low = shares;
+    else high = shares - 1;
+  }
+  return low;
+}
 function log(s, type, title, amount, detail = '') { s.journal.unshift({ id: s.nextId++, day: s.day, type, title, amount: round(amount), detail }); }
 function track(s) { const assets = totalAssets(s); s.peak = Math.max(s.peak, assets); s.maxDrawdown = Math.max(s.maxDrawdown, (s.peak - assets) / s.peak * 100); s.equity[s.day] = assets; }
 export function trade(s, id, side, qty) {

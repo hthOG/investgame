@@ -1,7 +1,7 @@
 import { ClassroomClient } from './classroom-client.js';
 import { renderClassroom, classroomCsv } from './classroom-ui.js';
 import { renderReports } from './reports-ui.js';
-import { STOCKS, CLUES, INITIAL_CASH, TOTAL_DAYS, createGame, upgradeGame, totalAssets, stockValue, benchmark, changePercent, quote, maxBuy, trade, bank, cancelDeposit, unlock, clueOutcome, advanceDay, news, validateSave } from './engine.js';
+import { STOCKS, CLUES, INITIAL_CASH, TOTAL_DAYS, MAX_ORDER_SHARES, createGame, upgradeGame, totalAssets, stockValue, benchmark, changePercent, quote, maxBuy, trade, bank, cancelDeposit, unlock, clueOutcome, advanceDay, news, validateSave } from './engine.js';
 import { movingAverage } from './technical.js';
 import { DAY_DURATION_MS, createTradingClock } from './clock.js';
 
@@ -280,21 +280,65 @@ function renderTable() {
   $('#stock-table').innerHTML = `<table class="market-table"><thead><tr><th aria-label="關注"></th><th>股票名稱 / 代號</th><th class="sector-column">產業</th><th class="right">現價</th><th class="right">漲跌幅</th><th class="right">近七日</th></tr></thead><tbody>${matches.map(st => { const c = changePercent(state, st.id), m = state.market[st.id]; return `<tr class="${selected === st.id ? 'selected' : ''}"><td><button class="star ${state.watchlist.includes(st.id) ? 'on' : ''}" data-watch="${st.id}" aria-label="${state.watchlist.includes(st.id) ? '取消關注' : '關注'}${st.name}">${icon('star')}</button></td><td><button class="stock-pick stock-cell" data-select="${st.id}" aria-label="查看${st.name}"><span><strong>${st.name}</strong><small>${st.id} · ${st.sector}${state.holdings[st.id] ? ` · 持有 ${money(state.holdings[st.id].qty)} 股` : ''}</small></span></button></td><td class="sector-column neutral">${st.sector}</td><td class="right">${money(m.price, 2)}</td><td class="right ${signClass(c)}">${c > 0 ? '▲ ' : c < 0 ? '▼ ' : ''}${percent(c)}</td><td class="right">${drawSpark(m.history.slice(-7).map(c => c.close), c >= 0)}</td></tr>`; }).join('')}</tbody></table>${!matches.length ? '<div class="table-empty">沒有符合條件的標的，試著調整搜尋或篩選。</div>' : ''}`;
 }
 function renderTrade() {
-  const st = STOCKS.find(st => st.id === selected), h = state.holdings[selected];
-  return `<section class="panel trade-panel" id="order-panel"><div class="panel-header"><h2>${side === 'buy' ? '買進' : '賣出'} ${st.name}</h2></div><div class="trade-body"><div class="trade-tabs" aria-label="買賣方向"><button data-side="buy" class="buy ${side === 'buy' ? 'active' : ''}" aria-pressed="${side === 'buy'}">買進</button><button data-side="sell" class="sell ${side === 'sell' ? 'active' : ''}" aria-pressed="${side === 'sell'}">賣出</button></div><div class="trade-stock"><span>${st.id}</span><strong>$${money(state.market[st.id].price, 2)}</strong></div><label class="input-label" for="quantity">交易股數<span>持有 ${money(h?.qty || 0)} 股</span></label><div class="quantity-control"><button class="button secondary" data-quantity-step="-1" aria-label="減少一股">−</button><div class="input-suffix"><input id="quantity" aria-describedby="order-error" type="number" inputmode="numeric" min="1" max="10000000" step="1" value="${orderQty}" ${state.finished ? 'disabled' : ''}><span>股</span></div><button class="button secondary" data-quantity-step="1" aria-label="增加一股">+</button></div><p id="order-error" class="form-error" role="alert"></p><div class="presets">${[100, 500, 1000].map(q => `<button data-qty="${q}">${money(q)}</button>`).join('')}<button data-qty="max">${side === 'buy' ? '可買上限' : '全部持股'}</button></div><div id="order-estimate"></div><button id="order-submit" class="button ${side === 'buy' ? 'primary' : 'danger'} trade-submit" data-action="order" ${state.finished ? 'disabled' : ''}>${side === 'buy' ? '確認買進' : '確認賣出'} ${icon(side === 'buy' ? 'coins' : 'wallet')}</button><p class="trade-note"><span>手續費 0.1425%（最低 $20）</span><span>證交稅（賣出）：股票 0.3% · ETF 0.1%</span></p></div></section>`;
+  const stock = STOCKS.find(item => item.id === selected);
+  const holding = state.holdings[selected]?.qty || 0;
+  const buying = side === 'buy';
+  return `<section class="panel trade-panel" id="order-panel">
+    <div class="panel-header"><h2>${buying ? '買進' : '賣出'} ${stock.name}</h2></div>
+    <div class="trade-body">
+      <div class="trade-tabs" aria-label="買賣方向">
+        <button data-side="buy" class="buy ${buying ? 'active' : ''}" aria-pressed="${buying}">買進</button>
+        <button data-side="sell" class="sell ${buying ? '' : 'active'}" aria-pressed="${!buying}">賣出</button>
+      </div>
+      <div class="trade-stock"><span>${stock.id}</span><strong>$${money(state.market[selected].price, 2)}</strong></div>
+      <label class="input-label" for="quantity">交易股數<span>持有 ${money(holding)} 股</span></label>
+      <div class="quantity-control">
+        <button class="button secondary" data-quantity-step="-1" aria-label="減少一股">−</button>
+        <div class="input-suffix"><input id="quantity" aria-describedby="order-limit order-error" type="number" inputmode="numeric" min="1" step="1" value="${esc(orderQty)}" ${state.finished ? 'disabled' : ''}><span>股</span></div>
+        <button class="button secondary" data-quantity-step="1" aria-label="增加一股">+</button>
+      </div>
+      <p id="order-limit" class="order-limit" role="status" aria-atomic="true"></p>
+      <p id="order-error" class="form-error" role="alert"></p>
+      <div id="order-estimate"></div>
+      <button id="order-submit" class="button ${buying ? 'primary' : 'danger'} trade-submit" data-action="order" ${state.finished ? 'disabled' : ''}>${buying ? '確認買進' : '確認賣出'}</button>
+      <p class="trade-note"><span>手續費 0.1425%（最低 $20）</span><span>證交稅（賣出）：股票 0.3% · ETF 0.1%</span></p>
+    </div>
+  </section>`;
 }
 function updateQuote() {
-  const qty = Number($('#quantity')?.value); let q;
-  try { q = quote(state, selected, side, qty); } catch { q = null; }
-  $('#order-estimate').innerHTML = `<div class="cost-rows"><div class="cost-row"><span>可用現金</span><strong>$ ${money(state.cash)}</strong></div><div class="cost-row"><span>交易金額</span><strong>${q ? `$ ${money(q.amount, 2)}` : '—'}</strong></div><div class="cost-row"><span>手續費${side === 'sell' ? ' + 證交稅' : '（預估）'}</span><strong>${q ? `$ ${money(q.fee + q.tax)}` : '—'}</strong></div></div><div class="order-total"><span>${side === 'buy' ? '預計支出' : '預計入帳'}</span><strong>${q ? `$ ${money(q.total, 2)}` : '—'}</strong></div>`;
-  let error = !q ? '請輸入大於 0 的整數股數。' : side === 'buy' && q.total > state.cash ? '可用現金不足，請調整股數。' : side === 'sell' && qty > (state.holdings[selected]?.qty || 0) ? '持有股數不足，無法賣出。' : '';
+  const input = $('#quantity');
+  if (!input) return;
+  const buying = side === 'buy';
+  const limit = buying ? maxBuy(state, selected) : Math.min(MAX_ORDER_SHARES, state.holdings[selected]?.qty || 0);
+  input.max = String(limit);
+  const entered = input.value === '' ? NaN : Number(input.value);
+  if (entered > limit) input.value = String(limit);
+  orderQty = input.value;
+  const qty = Number(orderQty);
+  const limitHint = orderQty !== '' && qty === limit && !state.finished ? '已達最高交易股數' : '';
+  const hint = $('#order-limit');
+  if (hint.textContent !== limitHint) hint.textContent = limitHint;
+
+  const q = Number.isSafeInteger(qty) && qty > 0 ? quote(state, selected, side, qty) : null;
+  let error = !limit
+    ? (buying ? '可用現金不足以買進一股。' : '目前沒有可賣出的持股。')
+    : (!q ? '請輸入大於 0 的整數股數。' : '');
+  if (!buying && q && state.cash + q.total < 0) error = '現金不足以支付最低交易手續費。';
   if (state.finished) error = '挑戰已結算，可以開啟新的一局。';
-  if (classroom.active && (classroom.role === 'teacher' || !classroom.connected || classroom.room?.status !== 'active')) error = classroom.role === 'teacher' ? '主辦看盤模式不提供下單。' : !classroom.connected ? '請等待課堂同步後再下單。' : '請等待老師開放交易。';
-  const balance = q && !error ? state.cash + (side === 'buy' ? -q.total : q.total) : null;
-  $('#order-estimate').insertAdjacentHTML('beforeend', quoteRow('交易後現金', balance === null ? '—' : `$${money(balance, 2)}`));
+  if (classroom.active && (classroom.role === 'teacher' || !classroom.connected || classroom.room?.status !== 'active')) {
+    error = classroom.role === 'teacher' ? '主辦看盤模式不提供下單。' : !classroom.connected ? '請等待課堂同步後再下單。' : '請等待老師開放交易。';
+  }
+  const balance = q && !error ? state.cash + (buying ? -q.total : q.total) : null;
+  const amount = value => value === null ? '—' : `$${money(value, 2)}`;
+  $('#order-estimate').innerHTML = `<div class="cost-rows">
+    ${quoteRow('可用現金', `$${money(state.cash)}`)}
+    ${quoteRow('交易金額', amount(q?.amount ?? null))}
+    ${quoteRow(buying ? '手續費（預估）' : '手續費 + 證交稅', q ? `$${money(q.fee + q.tax)}` : '—')}
+    </div><div class="order-total"><span>${buying ? '預計支出' : '預計入帳'}</span><strong>${amount(q?.total ?? null)}</strong></div>
+    ${quoteRow('交易後現金', amount(balance))}`;
   const errorNode = $('#order-error');
   if (errorNode.textContent !== error) errorNode.textContent = error;
-  $('#quantity').setAttribute('aria-invalid', String(Boolean(error) && !state.finished));
+  input.setAttribute('aria-invalid', String(Boolean(error) && !state.finished));
   $('#order-submit').disabled = Boolean(error);
 }
 function newsItem(n, links = true) {
@@ -414,8 +458,7 @@ document.addEventListener('click', async e => {
   if (d.quantityStep) {
     const input = $('#quantity');
     if (input.disabled) return;
-    input.value = Math.min(Number(input.max), Math.max(1, Math.trunc(Number(input.value) || 0) + Number(d.quantityStep)));
-    orderQty = Number(input.value);
+    input.value = String(Math.max(1, Math.trunc(Number(input.value) || 0) + Number(d.quantityStep)));
     updateQuote();
     return;
   }
@@ -429,7 +472,6 @@ document.addEventListener('click', async e => {
   if (d.watch) { const i = state.watchlist.indexOf(d.watch); i < 0 ? state.watchlist.push(d.watch) : state.watchlist.splice(i, 1); save(); render(); return; }
   if (d.range) { range = Number(d.range); render(); return; }
   if (d.side) { side = d.side; $('.trade-panel').outerHTML = renderTrade(); updateQuote(); return; }
-  if (d.qty) { $('#quantity').value = d.qty === 'max' ? side === 'buy' ? maxBuy(state, selected) : state.holdings[selected]?.qty || 0 : Number(d.qty); orderQty = Number($('#quantity').value); updateQuote(); return; }
   if (d.filter) { watchOnly = d.filter === 'watch'; render(); return; }
   if (d.journalFilter) { journalFilter = d.journalFilter; render(); return; }
   if (d.secretKey) return secretKey(d.secretKey);
@@ -460,7 +502,7 @@ document.addEventListener('pointerdown', event => {
   const chart = $('#market-chart');
   if (chart && !chart.contains(event.target)) chart.dispatchEvent(new Event('dismiss-candle'));
 });
-document.addEventListener('input', e => { if (e.target.id === 'quantity') { orderQty = Number(e.target.value); updateQuote(); } if (e.target.id === 'stock-search') { query = e.target.value; renderTable(); } });
+document.addEventListener('input', e => { if (e.target.id === 'quantity') updateQuote(); if (e.target.id === 'stock-search') { query = e.target.value; renderTable(); } });
 document.addEventListener('change', e => {
   if (e.target.id === 'sector-filter') { sector = e.target.value; renderTable(); }
   if (e.target.id === 'report-company') { reportCompany = e.target.value; renderWithDrafts(); }
