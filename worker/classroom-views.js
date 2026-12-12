@@ -1,5 +1,5 @@
 import { DAY_DURATION_MS } from '../dist/clock.js';
-import { totalAssets, publicScenarioFor, STOCKS, INITIAL_CASH } from '../dist/engine.js';
+import { news, totalAssets, publicScenarioFor, STOCKS, INITIAL_CASH } from '../dist/engine.js';
 
 // 僅在回傳給瀏覽器時移除未公開的市場資訊，保留資料庫中的完整狀態。
 export function visibleGame(game) {
@@ -51,5 +51,18 @@ export function memberSnapshot(member, now) {
         value: Math.round(price * h.qty * 100) / 100,
       };
     }),
+  };
+}
+
+// 觀眾只收到報價、歷史行情和公開新聞，不建立參賽者帳戶。
+export function spectatorSnapshot(room, now) {
+  const { day, finished, market } = room.game;
+  const quotes = Object.fromEntries(
+    Object.entries(market).map(([id, { price, history }]) => [id, { price, history }]),
+  );
+  return {
+    room: roomSnapshot(room, now),
+    game: { day, finished, market: quotes },
+    news: news(room.game),
   };
 }

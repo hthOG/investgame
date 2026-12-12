@@ -85,8 +85,20 @@ try {
     body: JSON.stringify({ name: 'Build check' }),
   });
   const response = await worker.fetch(request, { DB });
-  if (response.status !== 201 || (await response.json()).room.status !== 'waiting') {
+  const { room } = await response.json();
+  if (response.status !== 201 || room?.status !== 'waiting') {
     throw new Error('Bundled Worker could not create a room.');
+  }
+  const watch = new Request(`https://local.test/api/classrooms/${room.code}/spectate`);
+  const spectator = await worker.fetch(watch, { DB });
+  const snapshot = await spectator.json();
+  if (
+    !spectator.ok ||
+    snapshot.room?.code !== room.code ||
+    !snapshot.game?.market ||
+    !Array.isArray(snapshot.news)
+  ) {
+    throw new Error('Bundled Worker could not serve the spectator view.');
   }
 } finally {
   DB.close();

@@ -8,25 +8,66 @@ export function renderClassroom(client, selectedStudent) {
   const error = client.error
     ? `<div class="info-banner class-error" role="alert">${esc(client.error)}</div>`
     : '';
-  if (!client.active)
+  if (!client.active) {
+    const params = new URLSearchParams(location.search);
+    const joiningCode = esc(params.get('room') || '');
+    const watchingCode = esc(params.get('watch') || joiningCode);
+    const disabled = client.busy ? 'disabled' : '';
+    const watchForm =
+      `<section class="panel">
+      <div class="panel-header"><h2>加入觀戰</h2></div>
+      <div class="panel-body">
+        ` +
+      `<form id="class-watch-form" class="form-stack">
+          <label>班級代碼<input id="class-watch-code" maxlength="6" placeholder="六位代碼" autocomplete="off" required value="${watchingCode}"></label>
+          ` +
+      `<button class="button primary" ${disabled}>開始觀戰</button>
+        </form>
+        <p class="muted-copy">免填名稱。可同步看盤與閱讀公開新聞。</p>
+      </div>
+    </section>`;
+    const joinForm =
+      `<section class="panel">
+      <div class="panel-header"><h2>參賽</h2></div>
+      <div class="panel-body">
+        ` +
+      `<form id="class-join-form" class="form-stack">
+          <label>班級代碼<input id="class-code" maxlength="6" placeholder="六位代碼" autocomplete="off" required value="${joiningCode}"></label>
+          ` +
+      `<label>組名、座號或暱稱<input id="class-student-name" maxlength="30" autocomplete="off" required></label>
+          ` +
+      `<button class="button primary" ${disabled}>加入課堂</button>
+        </form>
+        <p class="muted-copy">小組競賽可由一位代表使用組名加入並下單。</p>
+      </div>
+    </section>`;
     return (
-      `${error}<div class="wide-layout classroom-entry"><section class="panel"><div class="panel-header">` +
-      `<h2>加入課堂</h2></div><div class="panel-body"><form id="class-join-form" class="form-stack"><label>班級代碼` +
-      `<input id="class-code" maxlength="6" placeholder="六位代碼" autocomplete="off" required value="${esc(new URLSearchParams(location.search).get('room') || '')}"></label>` +
-      `<label>座號或暱稱<input id="class-student-name" maxlength="30" autocomplete="off" required></label>` +
-      `<button class="button primary" ${client.busy ? 'disabled' : ''}>加入課堂</button></form><p class="muted-copy">交易日與行情由老師統一控制，課堂進度獨立於單人模式。</p></div></section>` +
-      `<section class="panel"><div class="panel-header"><h2>主辦房間</h2></div><div class="panel-body">${
-        `<form id="class-create-form" class="form-stack"><label>房間名稱<input id="class-name" maxlength="60" placeholder="例如：投資入門 101" required></label>` +
-        `<button class="button primary" ${client.busy ? 'disabled' : ''}>建立房間</button></form><p class="muted-copy">免登入。此瀏覽器會保留房間控制權。</p>` +
-        `<div class="owned-rooms">${client.rooms.length ? '<p class="muted-copy">本機建立的房間</p>' : ''}${client.rooms.map((r) => `<button class="owned-room" data-open-room="${r.code}"><span>${esc(r.name)}<small>${r.code}</small></span><span>第 ${r.day} 日 · ${status(r.status)}</span></button>`).join('')}</div>`
-      }</div></section></div>`
+      `${error}<p class="mode-back"><button class="text-button" data-view="modes">回模式選擇</button></p>
+      ` +
+      `<div class="classroom-entry">
+        ${params.has('watch') ? watchForm + joinForm : joinForm + watchForm}
+        ` +
+      `<section class="panel"><div class="panel-header"><h2>主辦房間</h2></div>
+          <div class="panel-body">
+            ` +
+      `<form id="class-create-form" class="form-stack">
+              <label>房間名稱<input id="class-name" maxlength="60" placeholder="例如：投資入門 101" required></label>
+              ` +
+      `<button class="button primary" ${disabled}>建立房間</button>
+            </form>
+            <p class="muted-copy">免登入。此瀏覽器會保留房間控制權。</p>
+          </div>
+        </section>
+      </div>`
     );
+  }
   if (!client.payload)
     return `${error}<section class="panel"><div class="empty-state">正在恢復課堂連線。<br><button class="text-button" data-action="class-leave">回到單人模式</button></div></section>`;
   const { room } = client.payload;
   const head =
     `<section class="panel class-room-head"><div><span class="class-room-name">${esc(room.name)}</span>` +
-    `<div class="class-code-display">${room.code}<button class="text-button" data-action="class-copy">複製加入連結</button></div></div>` +
+    `<div class="class-code-display">${room.code}<div class="class-invite"><button class="text-button" data-action="class-copy">複製參賽連結</button>` +
+    `<button class="text-button" data-action="class-copy" data-invite="watch">複製觀戰連結</button></div></div></div>` +
     `<div class="class-room-status"><span>${status(room.status)} · 第 ${room.day} / 60 日</span><small>${client.connected ? '連線正常' : '連線中斷'}</small></div></section>`;
   if (client.role === 'student')
     return (
@@ -39,7 +80,7 @@ export function renderClassroom(client, selectedStudent) {
   const published = [...events, ...financialEvents]
     .filter((event) => event.day <= room.day)
     .sort((a, b) => b.day - a.day);
-  const students = client.payload.students || [],
+  const students = [...(client.payload.students || [])].sort((a, b) => b.totalAssets - a.totalAssets),
     selected = students.find((s) => s.id === selectedStudent);
   return `${error}${head}${roomControls(room, client)}${studentRoster(students)}${studentDetails(selected)}${publishedNews(published)}`;
 }
@@ -54,20 +95,21 @@ function roomControls(room, client) {
 }
 function studentRoster(students) {
   return (
-    `<section class="panel"><div class="panel-header"><h2>學生帳戶 <small>${students.length} 人</small></h2>` +
+    `<section class="panel"><div class="panel-header"><h2>參賽排名 <small>${students.length} 組／人</small></h2>` +
     `<button class="text-button" data-action="class-export">匯出班級紀錄</button></div><div class="table-container">` +
-    `<table class="class-roster"><thead><tr><th>座號／暱稱</th><th>狀態</th><th class="right">總資產</th><th class="right">報酬率</th>` +
-    `<th class="right">可用現金</th><th class="right">持股</th></tr></thead><tbody>${students
+    `<table class="class-roster"><thead><tr><th scope="col">名次</th><th scope="col">組名／座號／暱稱</th><th scope="col">狀態</th>` +
+    `<th class="right">總資產</th><th class="right">報酬率</th><th class="right">可用現金</th><th class="right">持股</th></tr></thead>` +
+    `<tbody>${students
       .map(
         (s) =>
-          `<tr><td>${esc(s.name)}${s.joinDay ? `<small class="late-join">第 ${s.joinDay} 日加入</small>` : ''}</td>` +
+          `<tr><td>${students.findIndex((row) => row.totalAssets === s.totalAssets) + 1}</td><td>${esc(s.name)}${s.joinDay ? `<small class="late-join">第 ${s.joinDay} 日加入</small>` : ''}</td>` +
           `<td><span class="${s.online ? 'class-online' : 'neutral'}">${s.online ? '在線' : '離線'}</span></td>` +
           `<td class="right">$${money(s.totalAssets)}</td><td class="right ${s.returnPercent >= 0 ? 'up' : 'down'}">${pct(s.returnPercent)}</td>` +
           `<td class="right">$${money(s.cash)}</td><td class="right"><button class="text-button guide-link" data-student="${s.id}">${s.holdings.length} 檔 · 查看</button></td></tr>`,
       )
       .join(
         '',
-      )}</tbody></table></div>${!students.length ? '<div class="empty-state">尚無學生加入。將班級代碼或加入連結提供給學生。</div>' : ''}</section>`
+      )}</tbody></table></div>${!students.length ? '<div class="empty-state">尚無參賽者。可分享班級代碼或參賽連結。</div>' : ''}</section>`
   );
 }
 function studentDetails(selected) {
@@ -87,6 +129,31 @@ function publishedNews(published) {
   );
 }
 
+export function renderRoomHistory(client) {
+  const rooms = new Map(client.rooms.map((room) => ['teacher:' + room.code, room]));
+  const entries = [
+    ...client.history.map((session) => {
+      const key = session.role + ':' + session.code;
+      const room = rooms.get(key);
+      rooms.delete(key);
+      return { ...session, ...room, key };
+    }),
+    ...[...rooms.values()].map((room) => ({ ...room, role: 'teacher' })),
+  ];
+  const labels = { teacher: '主辦', student: '參賽', spectator: '觀戰' };
+  if (!entries.length) return '<p class="muted-copy">此瀏覽器尚無多人房間紀錄。</p>';
+  return `<div class="mode-records">${entries
+    .map(
+      (entry) =>
+        `
+    <button class="owned-room mode-record" ${entry.key ? `data-resume-room="${esc(entry.key)}"` : `data-open-room="${esc(entry.code)}"`} ${client.busy ? 'disabled' : ''}>
+      ` +
+        `<span>${esc(entry.name || entry.code)}<small>${labels[entry.role]} · ${esc(entry.code)}${Number.isInteger(entry.day) ? ` · 第 ${entry.day} 日 · ${status(entry.status)}` : ''}</small></span>
+      <span>開啟</span>
+    </button>`,
+    )
+    .join('')}</div>`;
+}
 export function classroomCsv(payload) {
   const rows = [
     [

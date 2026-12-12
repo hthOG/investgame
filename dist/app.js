@@ -1,13 +1,14 @@
-import { competitionStandings } from './competition.js';
 import { ClassroomClient } from './classroom-client.js';
-import { renderClassroom, classroomCsv } from './classroom-ui.js';
+import { renderClassroom, renderRoomHistory, classroomCsv } from './classroom-ui.js';
+import { renderGuide } from './game-guide.js';
+import { SoloSaves, soloModeOf } from './solo-saves.js';
+import { NewsInbox, isImportantNews, newsKey } from './news-inbox.js';
 import { renderReports } from './reports-ui.js';
 import {
   STOCKS,
   INITIAL_CASH,
   MAX_ORDER_SHARES,
   createGame,
-  upgradeGame,
   scenarioFor,
   totalAssets,
   stockValue,
@@ -22,9 +23,8 @@ import {
   clueOutcome,
   advanceDay,
   news,
-  validateSave,
 } from './engine.js';
-import { renderPortfolio, renderBank, renderCompetition, renderJournal } from './account-ui.js';
+import { competitionStandings } from './competition.js';
 import { $, money, percent, signClass, esc, icon, drawSpark } from './ui.js';
 import {
   chartSvg,
@@ -34,35 +34,18 @@ import {
   disconnectEquityChart,
   resetCharts,
 } from './charts.js';
+import { renderPortfolio, renderBank, renderCompetition, renderJournal } from './account-ui.js';
 import { DAY_DURATION_MS, createTradingClock } from './clock.js';
 
 document.querySelectorAll('[data-icon]').forEach((el) => (el.innerHTML = icon(el.dataset.icon)));
-const SOLO_SAVES = { regular: 'future-exchange-save-v1', competition: 'future-exchange-competition-v1' };
-const SOLO_MODE = 'future-exchange-solo-mode';
-let storageAvailable = true,
-  invalidSave = false,
-  soloMode = 'regular';
-const savedGames = {};
-for (const [mode, key] of Object.entries(SOLO_SAVES)) {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) continue;
-    const data = JSON.parse(raw);
-    if (validateSave(data) && Boolean(data.competition) === (mode === 'competition'))
-      savedGames[mode] = upgradeGame(data);
-    else invalidSave = true;
-  } catch {
-    storageAvailable = false;
-  }
-}
-try {
-  if (savedGames.competition && localStorage.getItem(SOLO_MODE) === 'competition')
-    soloMode = 'competition';
-} catch {
-  /* Optional UI preference. */
-}
-const restored = Boolean(savedGames[soloMode]);
-let state = savedGames[soloMode] ?? createGame();
+const soloSaves = new SoloSaves();
+const restoredSolo = soloSaves.latest('regular');
+const newSolo = (mode) => ({
+  id: crypto.randomUUID(),
+  game: createGame(undefined, { competition: mode === 'competition' }),
+});
+let soloRecord = restoredSolo ?? newSolo('regular');
+let state = soloRecord.game;
 let view = 'market',
   selected = '2801',
   side = 'buy',
@@ -78,18 +61,20 @@ let view = 'market',
   konami = [],
   journalFilter = 'all';
 const tradingClock = createTradingClock({ onDay: nextDay, onTick: updateClockUI });
-let soloGame = state,
-  selectedStudent = '',
+let selectedStudent = '',
   activeClassKey = '';
 const classroom = new ClassroomClient({ onUpdate: applyClassroom, onStatus: classroomStatus });
+const isSpectating = () => classroom.role === 'spectator';
+const publicNews = () => (isSpectating() ? classroom.payload.news : news(state));
+const newsInbox = new NewsInbox({
+  getItem: (key) => localStorage.getItem(key),
+  setItem: (key, value) => localStorage.setItem(key, value),
+});
+const newAnnouncements = new Map();
+let newsNoticeTimer;
+
 let reportCompany = '2801',
-  marketPane = 'quotes',
-  introStep = -1;
-try {
-  if (!restored && !classroom.active && !localStorage.getItem('future-exchange-intro-v1')) introStep = 0;
-} catch {
-  /* Optional UI preference. */
-}
+  marketPane = 'quotes';
 const infoViews = ['news', 'reports', 'intel'];
 const mobileMarket = window.matchMedia('(max-width: 760px)');
 const viewMeta = {
@@ -101,19 +86,11 @@ const viewMeta = {
   intel: ['小道消息', '', '', 'spy'],
   journal: ['投資紀錄', '', '', 'journal'],
   competition: ['單人競賽', '', '', 'game'],
-  classroom: ['課堂', '', '', 'bank'],
+  classroom: ['多人課堂', '', '', 'bank'],
+  modes: ['模式選擇', '', '', 'game'],
 };
 function save() {
-  if (!classroom.active) {
-    soloGame = savedGames[soloMode] = state;
-    try {
-      localStorage.setItem(SOLO_SAVES[soloMode], JSON.stringify(state));
-      localStorage.setItem(SOLO_MODE, soloMode);
-      storageAvailable = true;
-    } catch {
-      storageAvailable = false;
-    }
-  }
+  if (!classroom.active) soloSaves.save(soloRecord);
   updateSaveStatus();
 }
 function updateSaveStatus() {
@@ -123,7 +100,7 @@ function updateSaveStatus() {
     return;
   }
   $('#save-status').innerHTML =
-    `${icon(storageAvailable ? 'shield' : 'info')}${storageAvailable ? '進度已自動儲存' : '無法存檔 · 請保留此頁'}`;
+    `${icon(soloSaves.available ? 'shield' : 'info')}${soloSaves.available ? '進度已自動儲存' : '無法存檔 · 請保留此頁'}`;
 }
 function notify(message, error = false, action = null) {
   const toast = $('#toast');
@@ -138,6 +115,74 @@ function notify(message, error = false, action = null) {
   }
   toast.className = `toast visible${error ? ' error' : ''}`;
   toastTimer = setTimeout(() => toast.classList.remove('visible'), action ? 8500 : 4500);
+}
+function clearNewsNotice() {
+  clearTimeout(newsNoticeTimer);
+  newAnnouncements.clear();
+  $('#news-notice').hidden = true;
+  $('#news-announcement').textContent = '';
+}
+function updateNewsNotice() {
+  const notice = $('#news-notice');
+  if ($('#modal').open || document.activeElement?.id === 'quantity' || document.hidden) {
+    clearTimeout(newsNoticeTimer);
+    notice.hidden = true;
+    $('#news-announcement').textContent = '';
+    return;
+  }
+  const stories = [...newAnnouncements.values()].filter((item) => newsInbox.isUnread(newsKey(item)));
+  if (!stories.length) return clearNewsNotice();
+  const days = new Set(stories.map((item) => item.day));
+  const prefix = days.size === 1 ? `第 ${stories[0].day} 日有` : '共有';
+  const message = `${prefix} ${stories.length} 則新公告`;
+  const label = $('#news-notice-message');
+  if (!notice.hidden && label.textContent === message) return;
+  label.textContent = message;
+  notice.hidden = false;
+  $('#news-announcement').textContent = message;
+  clearTimeout(newsNoticeTimer);
+  function expire() {
+    if (notice.matches(':hover, :focus-within')) newsNoticeTimer = setTimeout(expire, 2000);
+    else clearNewsNotice();
+  }
+  newsNoticeTimer = setTimeout(expire, 8500);
+}
+function syncNews() {
+  const scope = classroom.active ? 'room:' + classroom.session.code : 'solo:' + soloRecord.id;
+  if (scope !== newsInbox.scope) clearNewsNotice();
+  for (const item of newsInbox.update(scope, publicNews())) newAnnouncements.set(newsKey(item), item);
+  queueMicrotask(updateNewsNotice);
+}
+function unreadBadge(label) {
+  return `<span class="news-unread-count" data-news-count="${label}" aria-hidden="true" hidden></span>`;
+}
+function unreadStory(item) {
+  return isImportantNews(item)
+    ? `<span class="news-unread-label" data-unread-story="${esc(newsKey(item))}" hidden>未讀</span>`
+    : '';
+}
+function updateNewsBadges() {
+  const count = newsInbox.unreadCount;
+  document.querySelectorAll('[data-news-count]').forEach((badge) => {
+    badge.hidden = !count;
+    badge.textContent = String(count);
+    if (count)
+      badge.parentElement.setAttribute('aria-label', `${badge.dataset.newsCount}，${count} 則未讀公告`);
+    else badge.parentElement.removeAttribute('aria-label');
+  });
+  document.querySelectorAll('[data-unread-story], [data-mark-news]').forEach((node) => {
+    node.hidden = !newsInbox.isUnread(node.dataset.unreadStory ?? node.dataset.markNews);
+  });
+  const toolbar = $('#news-unread-tools');
+  if (toolbar) {
+    toolbar.hidden = !count;
+    $('#news-unread-summary').textContent = `${count} 則未讀公告`;
+  }
+}
+function markNewsRead(keys) {
+  newsInbox.markRead(keys);
+  updateNewsBadges();
+  updateNewsNotice();
 }
 async function safeAction(fn, action) {
   try {
@@ -154,22 +199,27 @@ async function safeAction(fn, action) {
     return false;
   }
 }
-const hostViews = ['market', 'news', 'reports', 'classroom'];
+const hostViews = ['market', 'news', 'reports', 'classroom', 'modes'];
+const spectatorViews = ['market', 'news', 'modes'];
 function setView(next) {
   if (!viewMeta[next] || (next === 'competition' && (classroom.active || !state.competition))) return;
-  if (classroom.role === 'teacher' && !hostViews.includes(next)) next = 'classroom';
+  if (isSpectating() && !spectatorViews.includes(next)) return;
+  if (classroom.role === 'teacher' && !hostViews.includes(next)) return;
   view = next;
+  if (next === 'modes' || next === 'classroom') pause();
   render();
-  if (next === 'classroom' && !classroom.active) classroom.loadRooms();
+  if (next === 'modes') classroom.loadRooms();
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
-function loadSoloGame(mode, { restart = false, destination = 'market' } = {}) {
-  if (classroom.active) return;
-  if (mode !== soloMode) save();
-  soloMode = mode;
-  state =
-    (restart ? null : savedGames[mode]) ??
-    createGame(undefined, { competition: mode === 'competition' });
+function leaveClassroom() {
+  classroom.leave();
+  activeClassKey = selectedStudent = '';
+}
+function loadSoloGame(record, destination = 'market') {
+  if (classroom.busy) return;
+  leaveClassroom();
+  soloRecord = record;
+  state = record.game;
   pause();
   tradingClock.reset();
   pendingOrder = null;
@@ -187,23 +237,30 @@ function loadSoloGame(mode, { restart = false, destination = 'market' } = {}) {
   $('#modal').close();
   save();
   setView(destination);
+  if (!soloSaves.available) notify('瀏覽器無法儲存進度，請保留此頁。', true);
 }
 function renderNav() {
-  const entries =
-    classroom.role === 'teacher'
+  const entries = isSpectating()
+    ? ['market', 'news']
+    : classroom.role === 'teacher'
       ? ['market', 'news', 'classroom']
       : ['market', 'portfolio', 'news', 'bank'];
   const labels = { market: '市場', portfolio: '持股', news: '消息', bank: '銀行', classroom: '課堂' };
+  const items = entries
+    .map((key) => {
+      const active = key === 'news' ? infoViews.includes(view) : view === key;
+      return `<button class="nav-button ${active ? 'active' : ''}" data-view="${key}" ${active ? 'aria-current="page"' : ''}>${icon(viewMeta[key][3])}<span>${labels[key]}</span>${key === 'news' ? unreadBadge('消息') : ''}</button>`;
+    })
+    .join('');
+  const moreActive =
+    ['modes', 'journal', 'competition'].includes(view) ||
+    (view === 'classroom' && !entries.includes('classroom'));
   $('#nav').innerHTML =
-    entries
-      .map((key) => {
-        const active = key === 'news' ? infoViews.includes(view) : view === key;
-        return `<button class="nav-button ${active ? 'active' : ''}" data-view="${key}" ${active ? 'aria-current="page"' : ''}>${icon(viewMeta[key][3])}<span>${labels[key]}</span></button>`;
-      })
-      .join('') +
-    `<button class="nav-button ${['journal', 'classroom', 'competition'].includes(view) && !entries.includes(view) ? 'active' : ''}" data-action="more">${icon('grid')}<span>更多</span></button>`;
+    items +
+    `<button class="nav-button ${moreActive ? 'active' : ''}" data-action="more" aria-haspopup="dialog">${icon('grid')}<span>更多</span></button>`;
 }
 function informationTabs() {
+  if (isSpectating()) return '';
   const tabs = [
     ['news', '公開新聞'],
     ['reports', '公司財報'],
@@ -213,21 +270,9 @@ function informationTabs() {
     .filter(([id]) => id !== 'intel' || classroom.role !== 'teacher')
     .map(
       ([id, label]) =>
-        `<button class="text-button" data-view="${id}" ${view === id ? 'aria-current="page"' : ''}>${label}</button>`,
+        `<button class="text-button" data-view="${id}" ${view === id ? 'aria-current="page"' : ''}>${label}${id === 'news' ? unreadBadge('公開新聞') : ''}</button>`,
     )
     .join('')}</nav>`;
-}
-function renderIntro() {
-  const root = $('#intro');
-  root.hidden = introStep < 0 || view !== 'market' || classroom.role === 'teacher';
-  if (root.hidden) return;
-  const steps = [
-    ['你有 100 萬模擬資金，挑戰 60 個交易日。', '開始看盤', 'quotes'],
-    ['從行情選一檔股票，查看 K 線和相關消息。', '看一檔股票', 'chart'],
-    ['輸入股數並試算費用，準備好再推進交易日。', '前往下單', 'trade'],
-  ];
-  const [copy, label, target] = steps[introStep];
-  root.innerHTML = `<p><strong>新手引導 ${introStep + 1}／3</strong> ${copy}</p><div><button class="button secondary" data-intro-target="${target}">${label}</button><button class="text-button" data-action="skip-intro">略過</button></div>`;
 }
 function setMarketPane(next, focus = false) {
   marketPane = next;
@@ -240,15 +285,6 @@ function setMarketPane(next, focus = false) {
       button.setAttribute('aria-pressed', String(button.dataset.marketPane === next)),
     );
   if (focus) layout.querySelector(`[data-market-block="${next}"]`)?.focus({ preventScroll: true });
-}
-function finishIntro() {
-  introStep = -1;
-  try {
-    localStorage.setItem('future-exchange-intro-v1', 'done');
-  } catch {
-    /* Optional UI preference. */
-  }
-  renderIntro();
 }
 function renderStats() {
   const assets = totalAssets(state),
@@ -273,22 +309,26 @@ function renderStats() {
 function render() {
   disconnectEquityChart(view === 'portfolio');
   const meta = viewMeta[view];
+  syncNews();
   renderNav();
-  renderIntro();
-  $('.brand-text small').textContent =
-    !classroom.active && state.competition ? '60 天單人競賽' : '60 天投資挑戰';
+  $('.brand-text small').textContent = isSpectating()
+    ? '多人觀戰'
+    : !classroom.active && state.competition
+      ? '60 天單人競賽'
+      : '60 天投資挑戰';
   $('#breadcrumb').textContent = meta[0];
   $('#page-title').textContent =
     view === 'classroom' && classroom.role === 'teacher' ? '主辦模式' : meta[0];
   const compactHeading = view === 'market';
   $('.page-heading').classList.toggle('is-compact', compactHeading);
   $('#page-title').classList.toggle('sr-only', compactHeading);
-  $('.page-heading button').hidden = compactHeading;
+  $('.page-heading button').hidden = compactHeading && !isSpectating();
   $('#next-button').disabled = state.finished;
   $('#auto-button').disabled = state.finished;
   updateClockUI();
-  renderStats();
-  $('#stats').hidden = view !== 'portfolio' || classroom.role === 'teacher';
+  $('#stats').hidden = view !== 'portfolio';
+  if (view === 'portfolio') renderStats();
+  else $('#stats').replaceChildren();
   updateSaveStatus();
   updateClassBanner();
   $('#content').innerHTML =
@@ -303,6 +343,7 @@ function render() {
       journal: () => renderJournal(state, journalFilter),
       competition: () => renderCompetition(state),
       classroom: () => renderClassroom(classroom, selectedStudent),
+      modes: renderModes,
     }[view]();
   if (view === 'market') {
     setMarketPane(marketPane);
@@ -311,28 +352,26 @@ function render() {
     updateQuote();
   }
   if (view === 'portfolio') mountEquityChart(state);
+  updateNewsBadges();
 }
 function renderMarket() {
   const st = STOCKS.find((st) => st.id === selected),
     m = state.market[selected],
     c = m.history.at(-1),
     change = changePercent(state, selected);
+  const panes = [
+    ['quotes', '行情'],
+    ['chart', '圖表'],
+  ];
+  if (!isSpectating()) panes.push(['trade', '交易']);
   return (
-    `<div class="market-panes" aria-label="看盤區塊">${[
-      ['quotes', '行情'],
-      ['chart', '圖表'],
-      ['trade', '交易'],
-    ]
-      .map(
-        ([key, label]) =>
-          `<button class="button secondary" data-market-pane="${key}" aria-pressed="${marketPane === key}">${label}</button>`,
-      )
-      .join('')}</div>
+    `<div class="market-panes" aria-label="看盤區塊">${panes.map(([key, label]) => `<button class="button secondary" data-market-pane="${key}" aria-pressed="${marketPane === key}">${label}</button>`).join('')}</div>
     ` +
-    `<div class="market-layout" data-pane="${marketPane}">
-      <section class="market-quotes" data-market-block="quotes" tabindex="-1">` +
-    `<div class="panel-header"><h2>行情列表</h2></div><div class="table-toolbar"><div class="segmented">` +
-    `<button data-filter="all" class="${!watchOnly ? 'active' : ''}">全部標的</button><button data-filter="watch" class="watchlist-toggle ${watchOnly ? 'active' : ''}">${icon('star')} 我的關注</button></div>` +
+    `<div class="market-layout${isSpectating() ? ' spectator-market' : ''}" data-pane="${marketPane}">
+      ` +
+    `<section class="market-quotes" data-market-block="quotes" tabindex="-1"><div class="panel-header">` +
+    `<h2>行情列表</h2></div><div class="table-toolbar"><div class="segmented"><button data-filter="all" class="${!watchOnly ? 'active' : ''}">全部標的</button>` +
+    `<button data-filter="watch" class="watchlist-toggle ${watchOnly ? 'active' : ''}">${icon('star')} 我的關注</button></div>` +
     `<select id="sector-filter" aria-label="產業篩選"><option value="all">所有產業</option>${[...new Set(STOCKS.map((st) => st.sector))].map((s) => `<option value="${s}" ${sector === s ? 'selected' : ''}>${s}</option>`).join('')}</select>` +
     `<div class="search-box">${icon('search')}<input id="stock-search" type="search" placeholder="搜尋名稱 / 代號" aria-label="搜尋股票" value="${esc(query)}"></div></div>` +
     `<div id="stock-table" class="table-container"></div></section>
@@ -360,18 +399,15 @@ function renderMarket() {
       </div>` +
     `<div class="chart-caption"><span>開盤 <b>${money(c.open, 2)}</b>　最高 <b>${money(c.high, 2)}</b>　最低 <b>${money(c.low, 2)}</b></span>` +
     `<span class="chart-legend"><i></i> 紅漲 · 綠跌</span></div>${renderStockContext(st)}</section>
-      ` +
-    `<aside class="market-order" data-market-block="trade" tabindex="-1">${renderTrade()}</aside>
+      ${isSpectating() ? '' : `<aside class="market-order" data-market-block="trade" tabindex="-1">${renderTrade()}</aside>`}
     </div>`
   );
 }
 function renderStockContext(stock) {
-  const article = news(state).find(
-    (item) => item.id === stock.id && item.day > 0 && (item.change || item.report),
-  );
+  const article = publicNews().find((item) => item.id === stock.id && isImportantNews(item));
   return (
-    `<div class="stock-context">${article ? newsItem(article, false) : '<p>目前沒有這檔標的的最新公告。</p>'}<div class="form-actions">${stock.etf ? '' : `<button class="text-button" data-report="${stock.id}">查看財報</button>`}` +
-    `<button class="text-button" data-view="news">市場新聞</button><button class="button secondary mobile-order-link" data-market-pane="trade">${classroom.role === 'teacher' ? '交易資訊' : '前往下單'}</button></div></div>`
+    `<div class="stock-context">${article ? newsItem(article, false) : '<p>目前沒有這檔標的的最新公告。</p>'}<div class="form-actions">${stock.etf || isSpectating() ? '' : `<button class="text-button" data-report="${stock.id}">查看財報</button>`}` +
+    `<button class="text-button" data-view="news">市場新聞</button>${isSpectating() ? '' : `<button class="button secondary mobile-order-link" data-market-pane="trade">${classroom.role === 'teacher' ? '交易資訊' : '前往下單'}</button>`}</div></div>`
   );
 }
 function renderTable() {
@@ -422,11 +458,11 @@ function renderTrade() {
     `<label class="input-label" for="quantity">交易股數<span>持有 ${money(holding)} 股</span></label>
       ` +
     `<div class="quantity-control">
-        <button class="button secondary" data-quantity-step="-1" aria-label="減少一股">−</button>
+        <button class="button secondary" data-quantity-step="-100" aria-label="減少 100 股" title="減少 100 股">−</button>
         ` +
     `<div class="input-suffix"><input id="quantity" aria-describedby="order-limit order-error" type="number" inputmode="numeric" min="1" step="1" value="${esc(orderQty)}" ${state.finished ? 'disabled' : ''}>` +
     `<span>股</span></div>
-        <button class="button secondary" data-quantity-step="1" aria-label="增加一股">+</button>
+        <button class="button secondary" data-quantity-step="100" aria-label="增加 100 股" title="增加 100 股">+</button>
       </div>
       ` +
     `<p id="order-limit" class="order-limit" role="status" aria-atomic="true"></p>
@@ -492,25 +528,32 @@ function updateQuote() {
   input.setAttribute('aria-invalid', String(Boolean(error) && !state.finished));
   $('#order-submit').disabled = Boolean(error);
 }
-function newsItem(n, links = true) {
+function newsItem(item, links = true) {
+  const trackRead = links && isImportantNews(item);
   return (
-    `<article class="news-item"><div class="news-meta"><span>${n.day ? `第 ${n.day} 日` : '準備日'}</span>` +
-    `<span>${n.category}</span></div>
-    <details><summary>${n.title}</summary><p>${n.body}</p>${links ? `<div class="form-actions">${n.report ? `<button class="text-button guide-link" data-report="${n.id}">查看財報</button>` : ''}${n.id ? `<button class="text-button guide-link" data-select="${n.id}">查看相關標的</button>` : ''}</div>` : ''}</details></article>`
+    `<article class="news-item"><div class="news-meta"><span>${item.day ? `第 ${item.day} 日` : '準備日'}</span>` +
+    `<span>${item.category}</span>${trackRead ? unreadStory(item) : ''}</div>
+    <details ${trackRead ? `data-read-on-open="${esc(newsKey(item))}"` : ''}>` +
+    `<summary>${item.title}</summary><p>${item.body}</p>${links ? `<div class="form-actions">${item.report && !isSpectating() ? `<button class="text-button guide-link" data-report="${item.id}">查看財報</button>` : ''}${item.id ? `<button class="text-button guide-link" data-select="${item.id}">查看相關標的</button>` : ''}</div>` : ''}</details></article>`
   );
 }
 function renderNews() {
-  const items = news(state);
-  const lead = items.find((item) => item.day > 0 && (item.change || item.report)) || items[0];
+  const items = publicNews();
+  const lead = items.find(isImportantNews) || items[0];
   return (
-    `<div class="news-edition">
-    <article class="edition-lead">
+    `<div id="news-unread-tools" class="news-unread-tools" hidden>
+    <span id="news-unread-summary"></span>` +
+    `<button class="text-button" data-action="read-all-news">全部標為已讀</button>
+  </div>
+  <div class="news-edition">
+    ` +
+    `<article class="edition-lead">
       <div class="news-meta"><span>${lead.day ? `第 ${lead.day} 日` : '準備日'}</span>` +
-    `<span>${lead.category}</span></div>
+    `<span>${lead.category}</span>${unreadStory(lead)}</div>
       <h2>${lead.title}</h2>
       <p>${lead.body}</p>
       ` +
-    `<div class="edition-links">${lead.report ? `<button class="text-button" data-report="${lead.id}">查看財報</button>` : ''}` +
+    `<div class="edition-links">${isImportantNews(lead) ? `<button class="text-button" data-mark-news="${esc(newsKey(lead))}" hidden>標為已讀</button>` : ''}${lead.report && !isSpectating() ? `<button class="text-button" data-report="${lead.id}">查看財報</button>` : ''}` +
     `<button class="text-button" data-select="${lead.id}">查看相關標的</button></div>
     </article>
     ` +
@@ -521,6 +564,63 @@ function renderNews() {
           `<div class="edition-story">${newsItem(n)}<p class="edition-deck">${n.body.split('。')[0]}。</p></div>`,
       )
       .join('')}</section>
+  </div>`
+  );
+}
+const modeNames = { regular: '單人練習', competition: '單人競賽' };
+const saveDate = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeStyle: 'short' });
+function renderModes() {
+  const records = soloSaves.list();
+  const disabled = classroom.busy ? 'disabled' : '';
+  return (
+    `<div class="mode-grid">
+    <section class="panel mode-card">
+      <h2>單人練習</h2><p>自行控制進度，練習交易、讀新聞和配置資金。</p>
+      ` +
+    `<button class="button primary" data-new-solo="regular" ${disabled}>開始新練習</button>
+    </section>
+    ` +
+    `<section class="panel mode-card">
+      <h2>單人競賽</h2><p>與三位模擬交易員較量，60 日後按總資產排名。</p>
+      <button class="button primary" data-new-solo="competition" ${disabled}>開始新競賽</button>
+    </section>
+    ` +
+    `<section class="panel mode-card">
+      <h2>多人課堂</h2><p>主辦房間、代表小組參賽，或輸入代碼觀戰。</p>
+      <button class="button primary" data-view="${isSpectating() ? 'market' : 'classroom'}">${classroom.active ? (isSpectating() ? '繼續觀戰' : '返回目前房間') : '進入多人課堂'}</button>
+      ${classroom.active ? `<button class="text-button" data-action="class-leave" ${disabled}>${isSpectating() ? '離開觀戰' : '離開目前房間'}</button>` : ''}
+    </section>
+  </div>
+  ` +
+    `<div class="mode-history">
+    <section class="panel">
+      <div class="panel-header"><h2>單人存檔</h2></div>
+      ` +
+    `<div class="panel-body">
+        ${!soloSaves.available ? '<p class="form-error" role="status">瀏覽器目前無法儲存進度，請保留此頁。</p>' : ''}
+        ${
+          records.length
+            ? `<div class="mode-records">${records
+                .map(
+                  (record) =>
+                    `
+          <button class="owned-room mode-record" data-solo-record="${esc(record.id)}" ${disabled}>
+            ` +
+                    `<span>${modeNames[soloModeOf(record.game)]}<small>${record.game.finished ? '已結算' : record.game.day ? `第 ${record.game.day} 日` : '準備日'} · ${record.updatedAt ? saveDate.format(record.updatedAt) : '舊版存檔'}</small></span>
+            ` +
+                    `<span>${record === soloRecord && !classroom.active ? '目前進度' : '載入'}</span>
+          </button>`,
+                )
+                .join('')}</div>`
+            : '<p class="muted-copy">本機尚無單人存檔。</p>'
+        }
+      </div>
+    </section>
+    ` +
+    `<section class="panel">
+      <div class="panel-header"><h2>多人房間紀錄</h2></div>
+      <div class="panel-body">${renderRoomHistory(classroom)}</div>
+    </section>
   </div>`
   );
 }
@@ -623,20 +723,17 @@ function openModal(title, content, actions = '') {
   $('#modal-body').innerHTML =
     `<div class="modal-top"><div><h2 id="modal-title">${title}</h2></div><button class="modal-close" data-action="close" aria-label="關閉視窗">${icon('close')}</button></div>${content}${actions ? `<div class="modal-actions">${actions}</div>` : ''}`;
   if (!$('#modal').open) $('#modal').showModal();
+  updateNewsNotice();
 }
 function showGuide() {
   openModal(
-    '遊戲規則與費率',
-    `<div class="modal-copy"><p>你有 <strong>$1,000,000</strong> 模擬資金、<strong>60 個交易日</strong>（每 20 日為一個月）。目標是累積資產，也學會辨別消息與承擔風險。</p><ol>` +
-      `<li><strong>觀察市場：</strong>點選股票查看 K 線、5／10／20 日均線與成交量。紅漲綠跌。非新聞行情可能呈現趨勢、回檔、雙底／雙頂、頭肩及整理突破，也可能出現假突破；型態不保證後續方向。</li>` +
-      `<li><strong>配置資金：</strong>現股以「股」為單位交易，不可放空或借款。也可存入銀行。</li><li><strong>探索情報：</strong>小道消息可能失實，請與公開資訊交叉核對。</li>` +
-      `<li><strong>推進時間：</strong>自動推進固定每交易日 45 秒，無速度切換；可隨時暫停或手動前進一日。下單輸入、確認視窗、月底及切至背景時自動暫停，恢復後接續剩餘秒數。</li>` +
-      `<li><strong>完成挑戰：</strong>第 60 日按現金、持股市值與存款總和結算，不強制賣出。可查看報酬、費用與最大回落。</li></ol><h3>費率與存款</h3><p>交易手續費 0.1425%，最低 $20。賣出另收股票 0.3%、ETF 0.1% 證交稅。活存每月底付 0.1%；20 日定存期滿 0.4%，40 日定存期滿 1.0%；提前解約僅退本金。以上均為遊戲設定。</p>` +
-      `<h3>儲存與操作</h3><p>單人進度儲存於本機；課堂交易由伺服器保存，交易日由老師控制。所有行情與公司皆為虛構，本遊戲不提供真實投資建議。</p></div>`,
-    `<button class="button secondary" data-action="${classroom.active ? 'class-show' : 'reset'}">${classroom.active ? '返回課堂' : '開啟新的一局'}</button><button class="button primary" data-action="close">關閉</button>`,
+    '遊戲指南',
+    renderGuide(isSpectating(), classroom.active),
+    '<button class="button primary" data-action="close">關閉</button>',
   );
 }
 function showOrder() {
+  if (classroom.active && classroom.role !== 'student') return;
   try {
     pendingOrder = { ...quote(state, selected, side, Number($('#quantity').value)), day: state.day };
     const q = pendingOrder,
@@ -698,6 +795,7 @@ async function foundClue(key) {
   }
 }
 function countSecret(which) {
+  if (classroom.active && classroom.role !== 'student') return;
   const now = Date.now();
   if (which === 'logo') {
     logoClicks = [...logoClicks.filter((t) => now - t < 4500), now];
@@ -714,6 +812,7 @@ function countSecret(which) {
   }
 }
 function secretKey(key) {
+  if (classroom.active && classroom.role !== 'student') return;
   const seq = [
     'ArrowUp',
     'ArrowUp',
@@ -749,20 +848,27 @@ function exportJournal() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   notify('決策紀錄已匯出。');
 }
+async function connectRoom(connect) {
+  if (classroom.busy) return;
+  classroom.busy = true;
+  pause();
+  try {
+    await connect();
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    classroom.busy = false;
+    classroomStatus();
+  }
+}
 async function handleClassroomClick(d) {
   if (Object.hasOwn(d, 'student')) {
     selectedStudent = d.student;
     render();
     return;
   }
-  if (d.openRoom) {
-    try {
-      await classroom.openTeacher(d.openRoom);
-    } catch (e) {
-      notify(e.message, true);
-    }
-    return;
-  }
+  if (d.openRoom) return connectRoom(() => classroom.openTeacher(d.openRoom));
+  if (d.resumeRoom) return connectRoom(() => classroom.resume(d.resumeRoom));
   if (d.classCommand) {
     try {
       await classroom.control(d.classCommand);
@@ -771,29 +877,18 @@ async function handleClassroomClick(d) {
     }
     return;
   }
-  if (d.action === 'class-show') {
-    $('#modal').close();
-    setView('classroom');
-    return;
-  }
   if (d.action === 'class-leave') {
-    classroom.leave();
-    activeClassKey = '';
-    state = soloGame;
-    tradingClock.reset();
-    selectedStudent = '';
-    view = 'classroom';
-    render();
-    classroom.loadRooms();
+    if (!classroom.busy) loadSoloGame(soloRecord, 'modes');
     return;
   }
   if (d.action === 'class-copy') {
-    const link = location.origin + '/?room=' + classroom.session.code;
+    const link = new URL(location.origin);
+    link.searchParams.set(d.invite === 'watch' ? 'watch' : 'room', classroom.session.code);
     try {
-      await navigator.clipboard.writeText(link);
-      notify('加入連結已複製。');
+      await navigator.clipboard.writeText(link.href);
+      notify(d.invite === 'watch' ? '已複製觀戰連結。' : '已複製參賽連結。');
     } catch {
-      notify(link);
+      notify(link.href);
     }
     return;
   }
@@ -810,10 +905,11 @@ async function handleClassroomClick(d) {
   }
 }
 
-async function executePendingOrder() {
+async function executePendingOrder(el) {
+  const q = pendingOrder;
+  if (!q) return;
+  el.disabled = true;
   try {
-    if (!pendingOrder) return;
-    const q = pendingOrder;
     if (classroom.active)
       await classroom.action({
         type: 'trade',
@@ -824,6 +920,7 @@ async function executePendingOrder() {
       });
     else trade(state, q.id, q.side, q.qty);
     pendingOrder = null;
+    orderQty = '';
     save();
     $('#modal').close();
     render();
@@ -832,8 +929,11 @@ async function executePendingOrder() {
       false,
       { view: 'portfolio', label: '查看投資組合' },
     );
-  } catch (err) {
-    $('#modal-error').textContent = err.message;
+  } catch (error) {
+    if ($('#modal').open && $('#modal-error')) $('#modal-error').textContent = error.message;
+    else notify(error.message, true);
+  } finally {
+    el.disabled = false;
   }
 }
 
@@ -841,14 +941,30 @@ function handleButtonClick(el) {
   const d = el.dataset;
   if (el.id === 'brand') return countSecret('logo');
   if (el.id === 'session-clock') return countSecret('clock');
-  if (Object.hasOwn(d, 'student') || d.openRoom || d.classCommand || d.action?.startsWith('class-')) {
+  if (
+    Object.hasOwn(d, 'student') ||
+    d.openRoom ||
+    d.resumeRoom ||
+    d.classCommand ||
+    d.action?.startsWith('class-')
+  ) {
     return handleClassroomClick(d);
   }
-  if (d.introTarget) {
-    if (++introStep >= 3) finishIntro();
-    else renderIntro();
-    setMarketPane(d.introTarget);
-    const target = document.querySelector(`[data-market-block="${d.introTarget}"]`);
+  if (d.newSolo)
+    return loadSoloGame(newSolo(d.newSolo), d.newSolo === 'competition' ? 'competition' : 'market');
+  if (d.soloRecord) {
+    const record = soloSaves.records.get(d.soloRecord);
+    if (!record) return;
+    const destination = soloModeOf(record.game) === 'competition' ? 'competition' : 'market';
+    return record === soloRecord && !classroom.active
+      ? setView(destination)
+      : loadSoloGame(record, destination);
+  }
+  if (d.guideMarket) {
+    $('#modal').close();
+    marketPane = d.guideMarket;
+    setView('market');
+    const target = document.querySelector(`[data-market-block="${marketPane}"]`);
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: 'nearest' });
     return;
@@ -859,11 +975,12 @@ function handleButtonClick(el) {
   }
   if (d.quantityStep) {
     const input = $('#quantity');
-    if (input.disabled) return;
+    if (!input || input.disabled) return;
     input.value = String(Math.max(1, Math.trunc(Number(input.value) || 0) + Number(d.quantityStep)));
     updateQuote();
     return;
   }
+  if (d.markNews) return markNewsRead([d.markNews]);
   if (d.view) {
     if (el.closest('#toast')) $('#toast').classList.remove('visible');
     if ($('#modal').open) $('#modal').close();
@@ -919,51 +1036,33 @@ function handleButtonClick(el) {
     );
     return;
   }
-  return handleAction(d);
+  return handleAction(d, el);
 }
 
-async function handleAction(d) {
+async function handleAction(d, el) {
   switch (d.action) {
     case 'guide':
       showGuide();
       break;
-    case 'skip-intro':
-      finishIntro();
+    case 'open-news-notice':
+      if ($('#modal').open) break;
+      clearNewsNotice();
+      setView('news');
+      $('#main').focus({ preventScroll: true });
       break;
-    case 'restart-intro':
-      $('#modal').close();
-      introStep = 0;
-      marketPane = 'quotes';
-      setView('market');
-      break;
-    case 'competition-open':
-      if (classroom.active) break;
-      if (state.competition) {
-        $('#modal').close();
-        setView('competition');
-        break;
-      }
-      if (savedGames.competition) {
-        loadSoloGame('competition', { destination: 'competition' });
-        break;
-      }
-      openModal(
-        '單人競賽',
-        '<div class="modal-copy">和趨勢交易員、價值投資員、波段交易員比賽。每位參賽者都有 100 萬元，60 個交易日後依總資產排名。一般單人進度會另外保留。</div>',
-        '<button class="button secondary" data-action="close">取消</button><button class="button primary" data-action="competition-start">開始競賽</button>',
-      );
-      break;
-    case 'competition-start':
-      loadSoloGame('competition', { destination: 'competition' });
-      break;
-    case 'competition-leave':
-      loadSoloGame('regular');
+    case 'read-all-news':
+      markNewsRead();
       break;
     case 'more':
       openModal(
         '更多',
-        `<div class="more-links"><button class="button secondary" data-view="classroom">課堂</button>${classroom.role === 'teacher' ? '' : '<button class="button secondary" data-view="journal">投資紀錄</button><button class="button secondary" data-action="restart-intro">新手引導</button>'}` +
-          `<button class="button secondary" data-action="guide">遊戲指南</button>${classroom.active ? '' : `<button class="button secondary" data-action="competition-open">${state.competition ? '競賽排名' : savedGames.competition ? '繼續單人競賽' : '單人競賽'}</button><button class="button secondary" data-action="reset">${state.competition ? '開啟新一局競賽' : '開啟新的一局'}</button>`}</div>`,
+        `<div class="more-links">
+        <button class="button secondary" data-view="modes">模式選擇</button>
+        ${classroom.role === 'teacher' || isSpectating() ? '' : '<button class="button secondary" data-view="journal">投資紀錄</button>'}
+        ${!classroom.active && state.competition ? '<button class="button secondary" data-view="competition">競賽排名</button>' : ''}
+        ` +
+          `<button class="button secondary" data-action="guide">遊戲指南</button>
+      </div>`,
       );
       break;
     case 'close':
@@ -983,7 +1082,7 @@ async function handleAction(d) {
       showOrder();
       break;
     case 'execute':
-      return executePendingOrder();
+      return executePendingOrder(el);
     case 'cancel-deposit':
       if (
         await safeAction(
@@ -1024,22 +1123,6 @@ async function handleAction(d) {
     case 'export':
       exportJournal();
       break;
-    case 'reset':
-      if (classroom.active) {
-        notify('課堂紀錄由老師管理；可在課堂頁返回單人模式。');
-        break;
-      }
-      openModal(
-        '準備迎接新的市場？',
-        '<div class="modal-copy">目前這局的進度將被取代，新的一局會重新給你 $1,000,000 與不同的價格波動。你可以先到投資紀錄匯出這次的決策。</div>',
-        '<button class="button secondary" data-action="close">保留這一局</button><button class="button primary" data-action="confirm-reset">開始新的一局</button>',
-      );
-      break;
-    case 'confirm-reset':
-      if (classroom.active) break;
-      loadSoloGame(soloMode, { restart: true });
-      notify('已建立新的一局。');
-      break;
   }
 }
 
@@ -1070,20 +1153,12 @@ document.addEventListener('change', (e) => {
 });
 document.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (['class-create-form', 'class-join-form'].includes(e.target.id)) {
-    if (classroom.busy) return;
-    classroom.busy = true;
-    try {
-      if (e.target.id === 'class-create-form') await classroom.create($('#class-name').value);
-      else await classroom.join($('#class-code').value, $('#class-student-name').value);
-    } catch (err) {
-      notify(err.message, true);
-    } finally {
-      classroom.busy = false;
-      classroomStatus();
-    }
-    return;
-  }
+  if (e.target.id === 'class-create-form')
+    return connectRoom(() => classroom.create($('#class-name').value));
+  if (e.target.id === 'class-join-form')
+    return connectRoom(() => classroom.join($('#class-code').value, $('#class-student-name').value));
+  if (e.target.id === 'class-watch-form')
+    return connectRoom(() => classroom.spectate($('#class-watch-code').value));
   if (e.target.id === 'savings-form') {
     const op = e.submitter?.value || 'save',
       amount = Number($('#savings-amount').value);
@@ -1123,37 +1198,57 @@ document.addEventListener('focusin', (e) => {
 mobileMarket.addEventListener('change', () => {
   if (view === 'market') renderWithDrafts();
 });
+document.addEventListener(
+  'toggle',
+  (e) => {
+    const key = e.target.dataset?.readOnOpen;
+    if (e.target.open && key && newsInbox.isUnread(key)) markNewsRead([key]);
+  },
+  true,
+);
+document.addEventListener('focusin', (e) => {
+  if (e.target.id === 'quantity') updateNewsNotice();
+});
+document.addEventListener('focusout', (e) => {
+  if (e.target.id === 'quantity') queueMicrotask(updateNewsNotice);
+});
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && tradingClock.running) pause();
+  updateNewsNotice();
 });
-window.addEventListener('pagehide', () => {
-  pause();
-  save();
+window.addEventListener('storage', (e) => {
+  if (e.key !== newsInbox.storageKey) return;
+  newsInbox.mergeRead();
+  updateNewsBadges();
+  updateNewsNotice();
 });
+window.addEventListener('pagehide', pause);
 $('#modal').addEventListener('close', () => {
   pendingOrder = null;
   updateClockUI();
+  updateNewsNotice();
 });
-save();
+if (!restoredSolo) save();
 render();
 classroom.startPolling();
-if (classroom.active) {
-  view = 'classroom';
-  render();
-  classroom.refresh();
-} else if (
-  new URLSearchParams(location.search).has('room') ||
-  new URLSearchParams(location.search).has('classroom')
-)
-  setView('classroom');
-if (invalidSave) notify('先前的存檔無法讀取，已建立新的一局。', true);
-else if (restored && state.day > 0 && !classroom.active) notify(`已恢復第 ${state.day} 日的投資進度。`);
+const inviteParams = new URLSearchParams(location.search);
+if (['room', 'classroom', 'watch'].some((key) => inviteParams.has(key))) setView('classroom');
+if (soloSaves.invalid) notify('有一份舊存檔無法讀取。可在模式選擇查看其餘存檔。', true);
+else if (restoredSolo && state.day > 0 && view === 'market')
+  notify(`已恢復第 ${state.day} 日的單人練習進度。`);
 
 function updateClassBanner() {
   const banner = $('#classroom-banner');
-  banner.hidden = !classroom.active || view === 'classroom';
-  if (!banner.hidden)
-    banner.innerHTML = `<span>${esc(classroom.room?.name || '課堂')} · ${classroom.role === 'teacher' ? '教師檢視' : esc(classroom.payload?.member?.name || '學生')} · ${classroom.connected ? '由老師控制進度' : '連線中斷，交易暫停'}</span><button class="text-button" data-view="classroom">課堂</button>`;
+  banner.hidden = !classroom.active || view === 'classroom' || view === 'modes';
+  if (banner.hidden) return;
+  const role = {
+    teacher: '主辦看盤',
+    spectator: '觀戰',
+    student: classroom.payload?.member?.name || '參賽',
+  }[classroom.role];
+  const connection = classroom.connected ? '由主辦者控制進度' : '連線中斷，正在重新同步';
+  banner.innerHTML = `<span>${esc(classroom.room?.name || '課堂')} · ${esc(role)} · ${connection}</span>
+    ${isSpectating() ? '<button class="text-button" data-action="class-leave">離開觀戰</button>' : '<button class="text-button" data-view="classroom">課堂</button>'}`;
 }
 function renderWithDrafts() {
   const focus = document.activeElement?.id,
@@ -1179,25 +1274,42 @@ function renderWithDrafts() {
   if (view === 'market') updateQuote();
 }
 function applyClassroom(payload) {
-  const key = classroom.session.role + ':' + classroom.session.code + ':' + (classroom.session.id || '');
-  const watch = state.watchlist;
+  const { role, code, id } = classroom.session;
+  const key = role + ':' + code + ':' + (id || '');
+  const changedRoom = activeClassKey !== key;
+  const previousDay = state.day;
+  const watch = changedRoom ? (isSpectating() ? [] : [...soloRecord.game.watchlist]) : state.watchlist;
   state = payload.game;
-  state.watchlist = watch || state.watchlist;
+  state.watchlist = watch;
   pause();
-  if (activeClassKey !== key) {
+  if (changedRoom) {
     activeClassKey = key;
-    view = 'classroom';
+    view = isSpectating() ? 'market' : 'classroom';
     selectedStudent = '';
+    marketPane = 'quotes';
+    watchOnly = false;
+    orderQty = '';
+    resetCharts();
+    if ($('#modal').open) $('#modal').close();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    render();
+    return;
   }
   if (pendingOrder && pendingOrder.day !== state.day && $('#modal-error'))
     $('#modal-error').textContent = '交易日已更新，請關閉後依新報價重新確認。';
-  renderWithDrafts();
+  if (view === 'modes') {
+    syncNews();
+    updateNewsBadges();
+    updateSaveStatus();
+    updateClassBanner();
+  } else if (isSpectating() && previousDay === state.day) classroomStatus();
+  else renderWithDrafts();
 }
 function classroomStatus(tick = false) {
   updateClockUI();
   if (tick) return;
   updateSaveStatus();
   updateClassBanner();
-  if (view === 'classroom') renderWithDrafts();
+  if (view === 'modes' || view === 'classroom') renderWithDrafts();
   else if (view === 'market') updateQuote();
 }

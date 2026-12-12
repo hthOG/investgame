@@ -1,4 +1,4 @@
-import { visibleGame, roomSnapshot, memberSnapshot } from './classroom-views.js';
+import { spectatorSnapshot, visibleGame, roomSnapshot, memberSnapshot } from './classroom-views.js';
 import { createGame, advanceDay, trade, bank, cancelDeposit, unlock } from '../dist/engine.js';
 import { DAY_DURATION_MS } from '../dist/clock.js';
 import { ClassroomStore } from './store.js';
@@ -243,6 +243,10 @@ export class ClassroomService {
     }
     fail('行情更新中，請稍後重試。', 503);
   }
+  async spectate(code) {
+    const room = await this.currentRoom(code);
+    return spectatorSnapshot(room, this.now());
+  }
   async teacher(code, owner) {
     await this.ownedRoom(code, owner);
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -300,11 +304,12 @@ export async function handleClassroomRequest(request, db, now) {
         return json({ rooms: (await service.list(owner)).map((r) => publicRoom(r, service.now())) });
     }
     const match = path.match(
-      /^\/api\/classrooms\/([A-Z2-9]{6})\/(join|teacher|control|players\/([0-9a-f-]{36}))$/i,
+      /^\/api\/classrooms\/([A-Z2-9]{6})\/(join|teacher|control|spectate|players\/([0-9a-f-]{36}))$/i,
     );
     if (!match) fail('找不到此操作。', 404);
     const code = match[1].toUpperCase(),
       route = match[2];
+    if (route === 'spectate' && request.method === 'GET') return json(await service.spectate(code));
     if (route === 'join' && request.method === 'POST') {
       const member = await service.join(code, body);
       return json(await service.player(code, member.id, body.secret), 201);

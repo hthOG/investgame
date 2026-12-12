@@ -2,6 +2,7 @@ import http from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { handleClassroomRequest } from './worker/classroom.js';
 import { localDatabase } from './scripts/local-database.mjs';
 const root = path.resolve(fileURLToPath(new URL('./dist/', import.meta.url)));
@@ -15,8 +16,10 @@ const types = {
   '.js': 'text/javascript; charset=utf-8',
   '.svg': 'image/svg+xml',
 };
-const portFlag = process.argv.indexOf('--port');
-const port = Number(portFlag === -1 ? process.env.PORT || 4173 : process.argv[portFlag + 1]);
+const { values } = parseArgs({
+  options: { port: { type: 'string' }, host: { type: 'string' }, strictPort: { type: 'boolean' } },
+});
+const port = Number(values.port || process.env.PORT || 4173);
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host}`),

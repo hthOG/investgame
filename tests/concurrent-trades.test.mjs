@@ -34,7 +34,7 @@ async function openRoom(t, count) {
   return { db, store, service, code, game, players };
 }
 
-test('30 simultaneous traders: duplicate buys and mixed orders reconcile with the host roster', async (t) => {
+test('30 simultaneous traders: duplicate buys and mixed orders reconcile with the host ranking', async (t) => {
   const { db, service, code, game, players } = await openRoom(t, 30);
   async function send(player, action) {
     const request = new Request(`https://game.test/api/classrooms/${code}/players/${player.id}`, {
@@ -79,8 +79,14 @@ test('30 simultaneous traders: duplicate buys and mixed orders reconcile with th
   });
 
   const html = renderClassroom({ role: 'teacher', active: true, connected: true, payload: dashboard });
-  const names = [...html.matchAll(/<tr><td>(Team-\d+)<\/td>/g)].map((match) => match[1]);
-  assert.deepEqual(names.sort(), expected.map((row) => row.name).sort());
+  const ranks = [...html.matchAll(/<tr><td>(\d+)<\/td><td>(Team-\d+)<\/td>/g)];
+  assert.equal(ranks.length, players.length);
+  const byName = new Map(expected.map((row) => [row.name, row.assets]));
+  const sorted = expected.map((row) => row.assets).sort((a, b) => b - a);
+  for (const [index, [, rank, name]] of ranks.entries()) {
+    assert.equal(byName.get(name), sorted[index]);
+    assert.equal(Number(rank), sorted.indexOf(sorted[index]) + 1);
+  }
 });
 
 test('two tabs racing to spend the same cash or sell the same shares can only fill one order', async (t) => {

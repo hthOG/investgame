@@ -1,4 +1,5 @@
-const SESSION_KEY = 'future-exchange-classroom-v1';
+const PREVIOUS_SESSION_KEY = 'future-exchange-classroom-v1';
+const ROOMS_KEY = 'future-exchange-room-history-v2';
 const PENDING_KEY = 'future-exchange-join-pending-v1';
 const HOST_KEY = 'future-exchange-host-device-v1';
 function read(key) {
@@ -21,11 +22,17 @@ function secret() {
     .map((n) => n.toString(16).padStart(2, '0'))
     .join('');
 }
+const validCode = (code) => /^[A-Z2-9]{6}$/.test(code || '');
+const validSession = (session) =>
+  validCode(session?.code) &&
+  (['teacher', 'spectator'].includes(session.role) ||
+    (session.role === 'student' && session.id && session.secret));
+const roomKey = ({ role, code }) => role + ':' + code;
 export class ClassroomClient {
   constructor({ onUpdate, onStatus }) {
     this.onUpdate = onUpdate;
     this.onStatus = onStatus;
-    this.session = read(SESSION_KEY);
+    this.session = null;
     this.payload = null;
     this.rooms = [];
     this.connected = false;
@@ -39,13 +46,9 @@ export class ClassroomClient {
       this.hostSecret = secret();
       write(HOST_KEY, this.hostSecret);
     }
-    if (
-      this.session &&
-      (!['teacher', 'student'].includes(this.session.role) ||
-        !/^[A-Z2-9]{6}$/.test(this.session.code || '') ||
-        (this.session.role === 'student' && (!this.session.id || !this.session.secret)))
-    )
-      this.session = null;
+    const saved = read(ROOMS_KEY);
+    const previous = read(PREVIOUS_SESSION_KEY);
+    this.history = (Array.isArray(saved) ? saved : [previous]).filter(validSession);
   }
   get active() {
     return !!this.session;
@@ -64,11 +67,11 @@ export class ClassroomClient {
         ? Math.max(0, r.nextAt - (Date.now() + this.serverOffset))
         : r.remainingMs;
   }
-  async request(path, body, auth = false) {
+  async request(path, body, token) {
     const headers = {
       'X-Room-Host-Key': this.hostSecret,
       ...(body ? { 'Content-Type': 'application/json' } : {}),
-      ...(auth ? { Authorization: `Bearer ${this.session.secret}` } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     };
     let response;
     try {
@@ -108,8 +111,32 @@ export class ClassroomClient {
   connect(session, payload) {
     this.epoch++;
     this.session = session;
-    write(SESSION_KEY, session);
+    const shared = read(ROOMS_KEY);
+    const entries = [
+      { ...session, name: payload.room.name },
+      ...(Array.isArray(shared) ? shared.filter(validSession) : []),
+      ...this.history,
+    ];
+    this.history = entries.filter(
+      (item, index) => entries.findIndex((other) => roomKey(other) === roomKey(item)) === index,
+    );
+    write(ROOMS_KEY, this.history);
     this.apply(payload);
+  }
+  roomRequest(session) {
+    const { role, code, id, secret: token } = session;
+    const route = role === 'student' ? `players/${id}` : role === 'spectator' ? 'spectate' : 'teacher';
+    return this.request(`/api/classrooms/${code}/${route}`, undefined, token);
+  }
+  async resume(key) {
+    const session = this.history.find((item) => roomKey(item) === key);
+    if (session) this.connect(session, await this.roomRequest(session));
+  }
+  async spectate(code) {
+    code = code.trim().toUpperCase();
+    if (!validCode(code)) throw new Error('請輸入六位班級代碼。');
+    const session = { role: 'spectator', code };
+    this.connect(session, await this.roomRequest(session));
   }
   async loadRooms() {
     try {
@@ -126,11 +153,7 @@ export class ClassroomClient {
     const generation = this.epoch,
       s = this.session;
     try {
-      const payload = await this.request(
-        `/api/classrooms/${s.code}/${s.role === 'teacher' ? 'teacher' : `players/${s.id}`}`,
-        undefined,
-        s.role === 'student',
-      );
+      const payload = await this.roomRequest(s);
       if (generation === this.epoch) this.apply(payload);
     } catch (e) {
       if (generation === this.epoch) {
@@ -148,7 +171,7 @@ export class ClassroomClient {
   }
   async join(code, name) {
     code = code.trim().toUpperCase();
-    if (!/^[A-Z2-9]{6}$/.test(code)) throw new Error('請輸入六位班級代碼。');
+    if (!validCode(code)) throw new Error('請輸入六位班級代碼。');
     let pending = read(PENDING_KEY);
     if (!pending || pending.code !== code || pending.name !== name)
       pending = { code, name, id: crypto.randomUUID(), secret: secret() };
@@ -182,7 +205,7 @@ export class ClassroomClient {
     }
   }
   async action(action) {
-    if (this.role !== 'student') throw new Error('主辦模式不提供個人下單。');
+    if (this.role !== 'student') throw new Error('只有參賽者可以交易。');
     if (!this.connected || this.busy) throw new Error('請等待班級同步完成後再操作。');
     this.busy = true;
     this.onStatus();
@@ -195,7 +218,7 @@ export class ClassroomClient {
           payload = await this.request(
             `/api/classrooms/${this.session.code}/players/${this.session.id}`,
             body,
-            true,
+            this.session.secret,
           );
           break;
         } catch (e) {
@@ -219,7 +242,6 @@ export class ClassroomClient {
     this.payload = null;
     this.connected = false;
     this.error = '';
-    write(SESSION_KEY, null);
   }
   startPolling() {
     this.pollTimer ||= setInterval(() => this.refresh(), 2000);

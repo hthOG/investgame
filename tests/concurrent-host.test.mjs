@@ -26,15 +26,17 @@ async function openSession(t) {
   }
 
   async function poll() {
-    const [dashboard, ...players] = await Promise.all([
+    const [dashboard, spectator, ...players] = await Promise.all([
       service.teacher(code, host),
+      service.spectate(code),
       ...users.map((user) => service.player(code, user.id, user.secret)),
     ]);
     assert.equal(dashboard.students.length, users.length);
+    assert.deepEqual(spectator.room, dashboard.room);
     for (const player of players) {
       assert.deepEqual(player.room, dashboard.room);
       assert.equal(player.game.day, dashboard.room.day);
-      assert.deepEqual(player.game.market['2801'].history, dashboard.game.market['2801'].history);
+      assert.deepEqual(player.game.market['2801'].history, spectator.game.market['2801'].history);
       const row = dashboard.students.find((student) => student.id === player.member.id);
       assert.equal(row.day, player.game.day);
       assert.equal(row.totalAssets, totalAssets(player.game));

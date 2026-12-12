@@ -112,7 +112,7 @@ export function renderCompetition(state) {
     `<div class="panel-body form-actions">
       <button class="button primary" data-view="market">前往市場</button>
       ` +
-    `<button class="button secondary" data-action="competition-leave">返回一般單人</button>
+    `<button class="button secondary" data-view="modes">模式選擇</button>
     </div>
   </section>
   ` +

@@ -34,14 +34,20 @@
       <span id="breadcrumb" class="sr-only"></span><span id="save-status" class="sr-only"></span>
       <main id="main" tabindex="-1">
         <section class="page-heading is-compact"><h1 id="page-title" class="sr-only">市場總覽</h1><button class="text-button" data-action="guide" hidden>遊戲指南</button></section>
-        <aside id="intro" class="guide-strip" hidden></aside>
         <div id="classroom-banner" class="classroom-banner" hidden></div><section id="stats" class="stats-grid" aria-label="帳戶摘要"></section>
         <div id="content"></div>
         <footer class="main-footer"><span>所有公司、價格與消息皆為虛構 · 僅供遊戲與教學</span></footer>
       </main>
     </div>
   </div>
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div class="feedback-stack">
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <aside id="news-notice" class="news-notice" aria-label="新公告提示" hidden>
+      <span id="news-notice-message"></span>
+      <button class="text-button" data-action="open-news-notice">查看新聞</button>
+    </aside>
+  </div>
+  <span id="news-announcement" class="sr-only" role="status" aria-live="polite"></span>
   <dialog id="modal" aria-labelledby="modal-title"><div id="modal-body"></div></dialog>
   <noscript>這個投資模擬遊戲需要 JavaScript，請開啟後重新載入。</noscript>
   <script type="module" src="./app.js"></script>
